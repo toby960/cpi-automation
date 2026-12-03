@@ -1,0 +1,32 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 413 >>
+stream
+BT /F1 10 Tf 50 750 Td 13 TL (INVOICE) Tj T* (Vendor: ABC Steel Supply) Tj T* (Invoice Number: INV-2026-1048) Tj T* (Invoice Date: 2026-12-01) Tj T* (Due Date: 2026-12-31) Tj T* (PO Number: PO-2026-0082) Tj T* (Currency: USD) Tj T* (Line: Steel beam W12x26 | 100 | ea | 120.00 | 12000.00) Tj T* (Subtotal: 12000.00) Tj T* (Tax: 0.00) Tj T* (Shipping: 0.00) Tj T* (Discount: 0.00) Tj T* (Total: 12,000.00) Tj T* ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000000705 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+775
+%%EOF
