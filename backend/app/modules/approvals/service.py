@@ -13,10 +13,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
-from app.core.errors import NotFoundError, PermissionDeniedError
+from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
 from app.core.money import to_json_safe
 from app.core.permissions import (
     PROJECT_SCOPED_ROLES,
@@ -37,9 +37,17 @@ from app.modules.approvals.models import (
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import record_audit
 from app.modules.exceptions import service as exceptions
+from app.modules.invoices.models import Invoice
 from app.modules.notifications import service as notifications
-from app.modules.organizations.models import MembershipStatus, OrganizationMembership
+from app.modules.notifications.models import Notification
+from app.modules.organizations.models import (
+    MembershipStatus,
+    Organization,
+    OrganizationMembership,
+)
 from app.modules.projects.access import accessible_project_ids
+from app.modules.purchase_orders.models import PurchaseOrder
+from app.modules.requisitions.models import Requisition
 from app.modules.users.models import User, UserStatus
 
 Handler = Callable[[Session, OrgContext, ApprovalRequest, str | None], None]
@@ -104,14 +112,34 @@ def select_policy(
             ApprovalPolicy.document_type == entity_type,
             ApprovalPolicy.active.is_(True),
         )
-        .order_by(ApprovalPolicy.priority, ApprovalPolicy.policy_key)
+        # Ties on priority go to the oldest policy (deterministic; APR-07). Saving two
+        # overlapping policies with the same priority is refused in the policy API.
+        .order_by(ApprovalPolicy.priority, ApprovalPolicy.created_at, ApprovalPolicy.policy_key)
     ):
         if rules.matches(policy.conditions_json, facts):
             return policy
     raise rules.NoPolicyError(
-        f"No active approval policy applies to this {entity_type.value} "
-        f"(amount {facts.amount}). An administrator must configure one."
+        f"No active approval policy applies to this {entity_type.value.replace('_', ' ')} "
+        f"(amount {facts.amount:,.2f}). An administrator must configure one."
     )
+
+
+def approver_members(db: Session, organization_id: uuid.UUID) -> list[tuple[uuid.UUID, str]]:
+    """Active members (active users) whose role holds approval authority."""
+    rows = db.execute(
+        select(OrganizationMembership.user_id, OrganizationMembership.role)
+        .join(User, User.id == OrganizationMembership.user_id)
+        .where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.status == MembershipStatus.ACTIVE,
+            User.status == UserStatus.ACTIVE,
+        )
+    ).all()
+    return [
+        (uid, Role(role).value)
+        for uid, role in rows
+        if Permission.APPROVALS_DECIDE in ROLE_PERMISSIONS[Role(role)]
+    ]
 
 
 # --- Requests ---------------------------------------------------------------------------------
@@ -175,6 +203,16 @@ def open_request(
     cancel_active(
         db, actor, organization_id, entity_type, entity_id, "Superseded by a new approval request"
     )
+    org_currency = db.scalar(
+        select(Organization.default_currency).where(Organization.id == organization_id)
+    )
+    if org_currency and currency.upper() != org_currency.upper():
+        # Thresholds are amounts in the organization currency; there is no conversion source
+        # yet (CLAUDE.md §5.5), so a foreign-currency amount cannot be routed (APR-15).
+        raise rules.NoPolicyError(
+            f"Approval thresholds are in {org_currency}; a {currency} amount cannot be routed "
+            "until currency conversion is configured."
+        )
     facts = rules.RequestFacts(
         amount=amount, project_id=project_id, non_po=non_po, vendor_approved=vendor_approved
     )
@@ -195,6 +233,8 @@ def open_request(
                 "conditions": policy.conditions_json,
                 "steps": policy.steps_json,
                 "amount": amount,
+                # Kept so the request can be re-routed with the same facts later.
+                "facts": {"non_po": non_po, "vendor_approved": vendor_approved},
             }
         ),
         amount=amount,
@@ -304,13 +344,38 @@ def eligible_users(db: Session, request: ApprovalRequest, step: int) -> list[Use
     return out
 
 
-def _label(request: ApprovalRequest) -> str:
-    kind = {
-        "purchase_order": "Purchase order",
-        "invoice": "Invoice",
-        "requisition": "Requisition",
-    }[request.entity_type.value]
-    return f"{kind} for {request.currency} {request.amount}"
+def entity_label(db: Session, request: ApprovalRequest) -> str:
+    """Human record label, e.g. "PO PO-2026-0008" or "Invoice INV-1"."""
+    org = request.organization_id
+    if request.entity_type is ApprovalEntity.PURCHASE_ORDER:
+        number = db.scalar(
+            select(PurchaseOrder.po_number).where(
+                PurchaseOrder.organization_id == org, PurchaseOrder.id == request.entity_id
+            )
+        )
+        return f"PO {number}" if number else "Purchase order"
+    if request.entity_type is ApprovalEntity.REQUISITION:
+        number = db.scalar(
+            select(Requisition.requisition_number).where(
+                Requisition.organization_id == org, Requisition.id == request.entity_id
+            )
+        )
+        return f"Requisition {number}" if number else "Requisition"
+    number = db.scalar(
+        select(Invoice.invoice_number).where(
+            Invoice.organization_id == org, Invoice.id == request.entity_id
+        )
+    )
+    return f"Invoice {number}" if number else "Invoice"
+
+
+def format_amount(currency: str, amount: Decimal) -> str:
+    symbol = {"USD": "$", "EUR": "€", "GBP": "£", "CAD": "CA$"}.get(currency.upper())
+    return f"{symbol}{amount:,.2f}" if symbol else f"{currency} {amount:,.2f}"
+
+
+def _label(db: Session, request: ApprovalRequest) -> str:
+    return f"{entity_label(db, request)} ({format_amount(request.currency, request.amount)})"
 
 
 def _link(request: ApprovalRequest) -> str:
@@ -324,7 +389,7 @@ def _notify_step(db: Session, request: ApprovalRequest, step: int) -> None:
         organization_id=request.organization_id,
         user_ids=[u.id for u in users],
         kind="approval_requested",
-        title=f"Approval needed: {_label(request)}",
+        title=f"Approval needed: {_label(db, request)}",
         body=f"Step {step} of the approval for this {request.entity_type.value.replace('_', ' ')} "
         "is waiting for you.",
         dedupe_key=f"approval:{request.id}:step:{step}",
@@ -381,6 +446,17 @@ def decide(
     """Record one decision. Returns the request status after the decision."""
     if decision not in ("approve", "reject"):
         raise rules.PolicyError("Decision must be approve or reject")
+    wanted = StepStatus.APPROVED if decision == "approve" else StepStatus.REJECTED
+    if request.status is not RequestStatus.PENDING and any(
+        s.decided_by_user_id == ctx.user_id and s.status is wanted for s in slots_of(db, request)
+    ):
+        # A retried or double-clicked identical decision that already completed the request:
+        # idempotent, not a denial (APR-10). While the request is still pending a repeat is
+        # refused below ("already decided"): it must not look like a second approval.
+        return request.status.value
+    if request.status is not RequestStatus.PENDING:
+        # Not an authority refusal, so not audited as one (APR-10).
+        raise PermissionDeniedError("Not awaiting approval")
     state = state_for(db, ctx, request)
     if not state.check.allowed:
         record_audit(
@@ -398,7 +474,7 @@ def decide(
         db.commit()  # keep the refused attempt on record (CLAUDE.md scenario 7)
         raise PermissionDeniedError(state.check.reason or "You cannot decide on this request")
     if decision == "reject" and not (comment and comment.strip()):
-        raise rules.PolicyError("A reason is required to reject")
+        raise rules.DecisionReasonRequiredError("A reason is required to reject")
     slot = next(s for s in slots_of(db, request) if s.id == state.check.slot_id)
     now = _now()
     slot.status = StepStatus.APPROVED if decision == "approve" else StepStatus.REJECTED
@@ -446,6 +522,20 @@ def _complete(
 ) -> None:
     request.status, request.completed_at, request.outcome_reason = status, now, reason
     request.current_step = None
+    # "Approval needed" / reminder notifications are obsolete once the request is finished.
+    db.execute(
+        update(Notification)
+        .where(
+            Notification.organization_id == request.organization_id,
+            Notification.entity_id == request.entity_id,
+            Notification.kind.in_(["approval_requested", "approval_reminder"]),
+            Notification.read_at.is_(None),
+            Notification.dedupe_key.startswith(f"approval:{request.id}:")
+            | Notification.dedupe_key.startswith(f"reminder:{request.id}:"),
+        )
+        .values(read_at=now)
+        .execution_options(synchronize_session=False)
+    )
     # Clear any "approval overdue" exception now that the request is finished.
     exceptions.sync_findings(
         db,
@@ -470,7 +560,7 @@ def _notify_outcome(
         organization_id=request.organization_id,
         user_ids=[request.requested_by_user_id],
         kind=f"approval_{outcome}",
-        title=f"{_label(request)} {outcome}",
+        title=f"{_label(db, request)} {outcome}",
         body=f"The approval request was {outcome}." + (f" Reason: {reason}" if reason else ""),
         dedupe_key=f"approval:{request.id}:{outcome}",
         entity_type=request.entity_type.value,
@@ -507,6 +597,67 @@ def cancel_active(
     )
 
 
+def _target_problem(
+    db: Session,
+    request: ApprovalRequest,
+    slot: ApprovalStep,
+    slots: list[ApprovalStep],
+    membership: OrganizationMembership,
+) -> str | None:
+    """Why this member cannot receive the slot, or None (APR-03, APR-09)."""
+    target_user_id = membership.user_id
+    if slot.approver_user_id == target_user_id:
+        return "This step is already assigned to that person"
+    if any(s.decided_by_user_id == target_user_id for s in slots):
+        # They could never act on it: one decision per person per request.
+        return "That person has already decided on this request and cannot hold another step"
+    if any(s.approver_user_id == target_user_id and s.status is StepStatus.PENDING for s in slots):
+        return "That person already holds another step of this request"
+    target_role = Role(membership.role)
+    if target_role.value not in slot.approver_roles_json:
+        return (
+            f"{target_role.value} cannot hold this step; it requires one of "
+            f"{sorted(slot.approver_roles_json)}"
+        )
+    if (
+        target_role in PROJECT_SCOPED_ROLES
+        and request.project_id is not None
+        and request.project_id
+        not in accessible_project_ids(db, request.organization_id, target_user_id)
+    ):
+        # Delegating must not silently grant access to a project's records.
+        return "That person is not assigned to this project; assign them first"
+    if str(target_user_id) in request.excluded_user_ids_json:
+        return "That person requested or edited this item (separation of duties)"
+    target_status = db.scalar(select(User.status).where(User.id == target_user_id))
+    if target_status is not UserStatus.ACTIVE:
+        return "That person's account is not active"
+    return None
+
+
+def reassign_targets(
+    db: Session, ctx: OrgContext, request: ApprovalRequest, slot_id: uuid.UUID
+) -> list[User]:
+    """Members a pending slot can be delegated to, for the reassign picker (APR-09)."""
+    slots = slots_of(db, request)
+    slot = next((s for s in slots if s.id == slot_id), None)
+    if slot is None or slot.status is not StepStatus.PENDING:
+        raise NotFoundError("Pending approval step not found")
+    out: list[User] = []
+    for user, membership in db.execute(
+        select(User, OrganizationMembership)
+        .join(OrganizationMembership, OrganizationMembership.user_id == User.id)
+        .where(
+            OrganizationMembership.organization_id == request.organization_id,
+            OrganizationMembership.status == MembershipStatus.ACTIVE,
+        )
+        .order_by(User.full_name)
+    ).all():
+        if _target_problem(db, request, slot, slots, membership) is None:
+            out.append(user)
+    return out
+
+
 def reassign(
     db: Session,
     ctx: OrgContext,
@@ -535,22 +686,10 @@ def reassign(
     ).one_or_none()
     if membership is None:
         raise NotFoundError("User not found in this organization")
-    target_role = Role(membership.role)
-    if target_role.value not in slot.approver_roles_json:
-        raise rules.PolicyError(
-            f"{target_role.value} cannot hold this step; it requires one of "
-            f"{sorted(slot.approver_roles_json)}"
-        )
-    if (
-        target_role in PROJECT_SCOPED_ROLES
-        and request.project_id is not None
-        and request.project_id
-        not in accessible_project_ids(db, ctx.organization_id, target_user_id)
-    ):
-        # Delegating must not silently grant access to a project's records.
-        raise rules.PolicyError("That person is not assigned to this project; assign them first")
-    if str(target_user_id) in request.excluded_user_ids_json:
-        raise rules.PolicyError("That person requested or edited this item (separation of duties)")
+    problem = _target_problem(db, request, slot, slots_of(db, request), membership)
+    if problem:
+        raise rules.ReassignTargetError(problem)
+    is_current = slot.step_number == request.current_step
     slot.status = StepStatus.REASSIGNED
     new = ApprovalStep(
         organization_id=slot.organization_id,
@@ -560,8 +699,9 @@ def reassign(
         approver_roles_json=slot.approver_roles_json,
         project_scoped=False,
         approver_user_id=target_user_id,
-        activated_at=_now(),
-        due_at=slot.due_at,
+        # A later step's slot gets its due date when that step becomes current (APR-09).
+        activated_at=_now() if slot.activated_at is not None else None,
+        due_at=slot.due_at if slot.activated_at is not None else None,
         reassigned_from_step_id=slot.id,
     )
     db.add(new)
@@ -579,17 +719,73 @@ def reassign(
         },
         reason=reason,
     )
+    if not is_current:
+        return new  # notified with everyone else when the step becomes current
     notifications.notify(
         db,
         organization_id=request.organization_id,
         user_ids=[target_user_id],
         kind="approval_requested",
-        title=f"Approval delegated to you: {_label(request)}",
+        title=f"Approval delegated to you: {_label(db, request)}",
         body=f"Delegated by a colleague. Reason: {reason}",
         dedupe_key=f"approval:{request.id}:reassigned:{new.id}",
         entity_type=request.entity_type.value,
         entity_id=request.entity_id,
         link=_link(request),
+    )
+    return new
+
+
+def reroute(db: Session, ctx: OrgContext, request: ApprovalRequest, reason: str) -> ApprovalRequest:
+    """Way out of a stuck request (APR-03): cancel it and open a fresh request for the same
+    record, routed by the policies active *now* (fix the policy first). Earlier decisions do
+    not carry over; the requester/editor exclusions do. Owner/finance (reassign permission)."""
+    if not ctx.can(Permission.APPROVALS_REASSIGN):
+        raise PermissionDeniedError("You cannot re-route approval requests")
+    if request.status is not RequestStatus.PENDING:
+        raise ConflictError("Only a pending approval request can be re-routed")
+    snapshot = request.policy_snapshot_json or {}
+    facts = snapshot.get("facts") or {}
+    legacy_non_po = (snapshot.get("conditions") or {}).get("non_po")
+    non_po = bool(facts.get("non_po", rules._flag(legacy_non_po) if legacy_non_po else False))
+    vendor_approved = bool(facts.get("vendor_approved", True))
+    old_id = request.id
+    cancel_active(
+        db,
+        ctx,
+        request.organization_id,
+        request.entity_type,
+        request.entity_id,
+        f"Re-routed: {reason}",
+    )
+    new = open_request(
+        db,
+        organization_id=request.organization_id,
+        actor=ctx,
+        entity_type=request.entity_type,
+        entity_id=request.entity_id,
+        entity_revision=request.entity_revision,
+        amount=request.amount,
+        currency=request.currency,
+        project_id=request.project_id,
+        requested_by=request.requested_by_user_id,
+        excluded_user_ids={uuid.UUID(u) for u in request.excluded_user_ids_json},
+        non_po=non_po,
+        vendor_approved=vendor_approved,
+    )
+    record_audit(
+        db,
+        ctx=ctx,
+        action="approval.rerouted",
+        entity_type=request.entity_type.value,
+        entity_id=request.entity_id,
+        before={"approval_request_id": old_id, "policy": snapshot.get("policy_key")},
+        after={
+            "approval_request_id": new.id,
+            "policy": new.policy_snapshot_json.get("policy_key"),
+            "policy_version": new.policy_version,
+        },
+        reason=reason,
     )
     return new
 

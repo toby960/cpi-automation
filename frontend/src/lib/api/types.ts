@@ -226,9 +226,13 @@ export interface FulfillmentRow {
   ordered_amount: string
   received_value: string
   invoiced_amount: string
-  quantity_open: string
-  quantity_accepted: string
-  quantity_remaining: string
+  invoiced_pending_amount?: string | null
+  // Null when the PO mixes units of measure (REP-02): quantities cannot be added up.
+  quantity_open: string | null
+  quantity_accepted: string | null
+  quantity_remaining: string | null
+  unit_of_measure?: string | null
+  mixed_units?: boolean
   percent_received: string | null
   overdue: boolean
   deliveries: number
@@ -325,6 +329,11 @@ export interface DocumentDetail extends DocumentSummary {
   latest_extraction: Extraction | null
   active_job: { id: string; status: string; attempts: number; max_attempts: number; last_error_safe: string | null } | null
   source_text: string | null
+  /** INV-04: the record created from this document, if any. */
+  related_entity_type?: string | null
+  related_entity_id?: string | null
+  /** True when an accepted document can be reviewed again (no invoice created from it yet). */
+  can_rereview?: boolean
 }
 
 export type POStatus =
@@ -352,7 +361,8 @@ export interface POSummary {
   order_date: string
   expected_delivery_date: string | null
   currency: string
-  total_amount: string
+  // Prices/amounts are null for roles without invoices:read (SEC-06).
+  total_amount: string | null
   revision: number
   version: number
   created_at: string
@@ -366,8 +376,9 @@ export interface POLine {
   quantity_ordered: string
   quantity_cancelled: string
   unit_of_measure: string
-  unit_price: string
-  line_total: string
+  // Prices/amounts are null for roles without invoices:read (SEC-06).
+  unit_price: string | null
+  line_total: string | null
   cost_code_id: string | null
   expected_delivery_date: string | null
   notes: string | null
@@ -387,7 +398,7 @@ export interface POApproval {
   decision: 'approved' | 'rejected'
   comment: string | null
   policy_version: string
-  amount_at_decision: string
+  amount_at_decision: string | null
   created_at: string
 }
 
@@ -395,9 +406,9 @@ export interface PODetail extends POSummary {
   delivery_address: string | null
   payment_terms: string | null
   notes: string | null
-  subtotal: string
-  tax_amount: string
-  shipping_amount: string
+  subtotal: string | null
+  tax_amount: string | null
+  shipping_amount: string | null
   sent_revision: number | null
   vendor_reference: string | null
   status_reason: string | null
@@ -415,7 +426,7 @@ export interface PODetail extends POSummary {
     reason: string | null
     approval_request_id: string | null
   }
-  versions: { revision: number; change_reason: string; created_at: string; snapshot_json: { total_amount: string } }[]
+  versions: { revision: number; change_reason: string; created_at: string; snapshot_json: { total_amount?: string } }[]
   can_receive: boolean
 }
 
@@ -482,6 +493,8 @@ export interface WorkException {
   project_id: string | null
   vendor_id: string | null
   vendor_name: string | null
+  /** Whether a supplier message is appropriate for this exception (server decides). */
+  supplier_contact_allowed?: boolean
   amount_at_risk: string | null
   assigned_to_user_id: string | null
   assigned_to_name: string | null
@@ -551,6 +564,7 @@ export interface InvoiceDetail extends InvoiceSummary {
     line_total: string
     purchase_order_line_id: string | null
     po_line_number: number | null
+    material_id?: string | null
   }[]
   match: {
     match_type: string
@@ -643,7 +657,8 @@ export interface RequisitionSummary {
   requested_by: string | null
   requested_by_user_id: string
   needed_by_date: string | null
-  estimated_total: string
+  // Null for roles without invoices:read (SEC-06).
+  estimated_total: string | null
   version: number
   created_at: string
 }
@@ -659,6 +674,8 @@ export interface QuoteEvaluation {
   eligible: boolean
   issues: string[]
   line_prices: Record<string, string>
+  /** Quotes less than the requested quantity (PROC-02): never recommended. */
+  quantity_short?: boolean
 }
 
 export interface RequisitionDetail extends RequisitionSummary {
@@ -725,6 +742,8 @@ export interface SyncEvent {
   last_error_safe: string | null
   in_progress: boolean
   retryable: boolean
+  /** A stuck/failed export can be abandoned by owner/finance (ACC-04). */
+  abandonable?: boolean
   created_at: string
   confirmed_at: string | null
 }
@@ -767,6 +786,9 @@ export interface ExportPreview {
   can_prepare: boolean
   can_export: boolean
   can_manual_confirm: boolean
+  /** ACC-01: a vendor/GL mapping changed after approval; another user must re-confirm. */
+  mapping_changed?: boolean
+  can_confirm_mapping?: boolean
   event: SyncEvent | null
 }
 

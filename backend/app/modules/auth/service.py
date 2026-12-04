@@ -80,6 +80,31 @@ def find_active_membership(
     return None
 
 
+def record_account_event(
+    db: Session,
+    user: User,
+    action: str,
+    *,
+    reason: str | None = None,
+    actor_type: ActorType = ActorType.USER,
+) -> None:
+    """Audit an account-level security event (failed sign-in, password change/reset) in every
+    organization the person is an active member of, so each tenant's admins and auditors can
+    see it (QA SEC-14). Without memberships the row has no organization (platform log only)."""
+    org_ids: list[uuid.UUID | None] = [m.organization.id for m in active_memberships(db, user.id)]
+    for org_id in org_ids or [None]:
+        record_audit(
+            db,
+            action=action,
+            entity_type="user",
+            entity_id=user.id,
+            organization_id=org_id,
+            actor_type=actor_type,
+            actor_id=user.id,
+            reason=reason,
+        )
+
+
 def login(
     db: Session,
     *,
@@ -95,15 +120,18 @@ def login(
 
     if user is None or not password_ok or user.status is not UserStatus.ACTIVE:
         login_throttle.record_failure(email, client_ip)
-        record_audit(
-            db,
-            action="auth.login_failed",
-            entity_type="user",
-            entity_id=user.id if user else None,
-            actor_type=ActorType.USER if user else ActorType.SYSTEM,
-            actor_id=user.id if user else None,
-            reason="disabled_user" if user and password_ok else "invalid_credentials",
-        )
+        reason = "disabled_user" if user and password_ok else "invalid_credentials"
+        if user is not None:
+            record_account_event(db, user, "auth.login_failed", reason=reason)
+        else:
+            record_audit(
+                db,
+                action="auth.login_failed",
+                entity_type="user",
+                entity_id=None,
+                actor_type=ActorType.SYSTEM,
+                reason=reason,
+            )
         db.commit()
         # One generic message for every failure: no account enumeration.
         raise AuthenticationError("Invalid email or password")

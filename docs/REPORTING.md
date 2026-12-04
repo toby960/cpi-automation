@@ -27,6 +27,8 @@ A section the caller may not see is returned as `null`, never as zero.
 | AP aging | Approved bills (approved, ready for export, exported) by days past due on the as-of date: not yet due (incl. due today), 1–30, 31–60, 61–90, over 90, no due date. **Payments are not tracked**, so exported bills stay in aging; "include exported" can be switched off. "In process" is invoices received but not yet approved. |
 | Overdue delivery | Open PO with an expected delivery date before today (organization timezone) and quantity still to receive. |
 | Received value | Accepted quantity (capped at the open quantity) × PO unit price, from confirmed or disputed deliveries (reversed deliveries excluded). |
+| PO % received | **By value**: received value ÷ ordered line value ((ordered − cancelled) × unit price, before tax/shipping). Quantities in different units are never added (QA REP-02): `quantity_open/accepted/remaining` are only filled when every line uses the same unit (`unit_of_measure`), otherwise null with `mixed_units: true`. Quantities have 4 decimals, money 2. |
+| PO invoiced | `invoiced_amount`: totals of approved, ready-for-export or exported invoices on the PO. `invoiced_pending_amount`: invoices still matching, in exception or awaiting approval (QA REP-04). All matching POs are listed (no row cap). |
 | Had an exception | Invoices received in the period that had at least one exception, open or resolved. |
 | Approved with no exception | Of invoices received in the period that are now approved or later, those that never had an exception. |
 | Receipt → approval | Invoice `received_at` to the completion of its approval request. |
@@ -34,7 +36,8 @@ A section the caller may not see is returned as `null`, never as zero.
 | Requisition → draft PO | Requisition creation to its conversion (`requisition.converted` audit event). |
 | Machine extractions sent to review | Extractions by the rules, mock or OpenAI tiers that produced review reasons. |
 | AI use | Count of paid (OpenAI) extraction calls and the prompt/completion tokens they reported. **No currency estimate**: prices change and are not configured. |
-| Vendor on time | Counted deliveries received on or before the PO's expected date. Deliveries on POs without an expected date are not evaluable. |
+| Vendor on time | Counted deliveries received on or before the PO's expected date, comparing the receipt's **organization-timezone** calendar date (QA REP-01). Deliveries on POs without an expected date are not evaluable. |
+| Weekly throughput | ISO weeks of the organization's timezone (QA REP-05). |
 
 ## Minimum samples
 
@@ -45,8 +48,13 @@ invoices). Below that, the API returns `percent: null` / `sufficient_data: false
 ## CSV
 
 `/reports/{ap-aging|project-spend|po-fulfillment|vendor-performance|processing-performance}.csv`.
-Cells are formula-safe (`app/core/csvutil.py`), the response is `no-store`, and each download is
-audited as `report.exported`.
+Cells are formula-safe (`app/core/csvutil.py`: text starting with `= + - @`, tab or CR is prefixed
+with `'`; plain signed numbers such as `-550.00` stay numeric, QA REP-03), the response is
+`no-store`, and each download is audited as `report.exported`. The processing CSV contains the
+weekly throughput table only; rates and durations are in the API/UI (QA REP-07).
+
+Record timelines (`/invoices/{id}/timeline`, `/purchase-orders/{id}/timeline`) return the newest 500
+events in chronological order; the complete history is in the audit log (QA REP-08).
 
 ## Not implemented
 

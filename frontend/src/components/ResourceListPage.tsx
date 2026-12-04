@@ -7,11 +7,18 @@ import type { Page } from '../lib/api/types'
 import { usePermission } from '../lib/auth/session'
 import { EntityForm, type FieldSpec, type FormValues } from './forms'
 import { toPayload } from './formLogic'
-import { Button, Empty, ErrorState, Loading, PageHeader, Pagination } from './ui'
+import { useToast } from './toastContext'
+import { Button, Empty, ErrorState, Loading, PageHeader, Pagination, TableScroll } from './ui'
 
 export interface Column<T> {
   header: string
   cell: (row: T) => ReactNode
+  /** Codes, amounts and statuses should not wrap mid-token (UI-11). */
+  nowrap?: boolean
+}
+
+function capitalize(s: string) {
+  return s.charAt(0).toUpperCase() + s.slice(1)
 }
 
 const PAGE_SIZE = 25
@@ -23,6 +30,10 @@ const PAGE_SIZE = 25
  */
 export function ResourceListPage<T extends { id: string }>(props: {
   title: string
+  /** Singular noun for buttons and messages, e.g. "vendor". */
+  itemLabel: string
+  /** Human label of a created record for the confirmation message. */
+  rowLabel?: (row: T) => string
   resource: string // e.g. 'vendors' -> /api/v1/vendors
   columns: Column<T>[]
   searchLabel: string
@@ -35,6 +46,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
   emptyText: string
 }) {
   const qc = useQueryClient()
+  const toast = useToast()
   const canManage = usePermission(props.managePermission)
   const [q, setQ] = useState('')
   const [offset, setOffset] = useState(0)
@@ -50,8 +62,10 @@ export function ResourceListPage<T extends { id: string }>(props: {
 
   const create = useMutation({
     mutationFn: (values: FormValues) => api.post<T>(`/${props.resource}`, toPayload(props.createFields, values, 'create')),
-    onSuccess: () => {
+    onSuccess: (row) => {
       setCreating(false)
+      const name = props.rowLabel?.(row)
+      toast(`${capitalize(props.itemLabel)} ${name ? `${name} ` : ''}created.`)
       return qc.invalidateQueries({ queryKey: [props.resource] })
     },
   })
@@ -68,7 +82,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
                 setCreating(true)
               }}
             >
-              New
+              New {props.itemLabel}
             </Button>
           ) : null
         }
@@ -76,7 +90,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
 
       {creating && (
         <div className="mb-4 rounded-lg border border-slate-200 bg-white p-4">
-          <h2 className="mb-3 text-lg font-semibold">New {props.title.replace(/s$/, '').toLowerCase()}</h2>
+          <h2 className="mb-3 text-lg font-semibold">New {props.itemLabel}</h2>
           <EntityForm
             fields={props.createFields}
             initial={props.createDefaults}
@@ -90,7 +104,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
       )}
 
       <div className="mb-3 flex flex-wrap items-end gap-3">
-        <label className="text-sm">
+        <label className="w-full text-sm sm:w-auto">
           <span className="block font-medium text-slate-700">{props.searchLabel}</span>
           <input
             type="search"
@@ -99,7 +113,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
               setQ(e.target.value)
               setOffset(0)
             }}
-            className="mt-1 w-64 rounded border border-slate-300 px-2 py-1.5"
+            className="mt-1 min-h-11 w-full rounded border border-slate-300 px-2 py-1.5 sm:w-64 md:min-h-0"
           />
         </label>
         {props.filters}
@@ -110,12 +124,12 @@ export function ResourceListPage<T extends { id: string }>(props: {
       {list.data && list.data.items.length === 0 && <Empty>{props.emptyText}</Empty>}
       {list.data && list.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <TableScroll label={`${props.title} table`} className="rounded-lg border border-slate-200 bg-white">
             <table className="min-w-full text-left text-sm">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
                   {props.columns.map((c) => (
-                    <th key={c.header} scope="col" className="px-4 py-2 font-medium">
+                    <th key={c.header} scope="col" className="px-4 py-2 font-medium whitespace-nowrap">
                       {c.header}
                     </th>
                   ))}
@@ -125,7 +139,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
                 {list.data.items.map((row) => (
                   <tr key={row.id} className="border-t border-slate-100">
                     {props.columns.map((c, i) => (
-                      <td key={c.header} className="px-4 py-2">
+                      <td key={c.header} className={`px-4 py-2 ${i === 0 ? 'min-w-40 font-medium' : ''} ${c.nowrap ? 'whitespace-nowrap' : ''}`}>
                         {i === 0 && props.detailPath ? (
                           <Link to={props.detailPath(row)} className="text-blue-800 underline">
                             {c.cell(row)}
@@ -139,7 +153,7 @@ export function ResourceListPage<T extends { id: string }>(props: {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           <Pagination total={list.data.total} limit={list.data.limit} offset={list.data.offset} onChange={setOffset} />
         </>
       )}

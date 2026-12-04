@@ -172,7 +172,7 @@ def test_person_who_corrected_invoice_cannot_approve(
 def test_rejection_stops_workflow(api: TestClient, world: World, db: Session) -> None:
     inv, _ = clean_invoice(api, world, db)
     as_user(api, world.pm)
-    assert decide(api, inv, "reject", expect=422)["error"]["code"] == "approval_policy_invalid"
+    assert decide(api, inv, "reject", expect=422)["error"]["code"] == "decision_reason_required"
     rejected = decide(api, inv, "reject", comment="Price not agreed (fictional)")
     assert rejected["status"] == "rejected"
     assert rejected["approval"]["status"] == "rejected"
@@ -212,7 +212,9 @@ def test_non_po_invoice_routes_to_controller(api: TestClient, world: World, db: 
     assert inv["approval"]["policy"]["policy_key"] == "invoice-non-po"
     as_user(api, world.pm)  # no project on a non-PO invoice: invisible to project-scoped PMs
     assert decide(api, inv, expect=404)
-    as_user(api, world.controller)
+    as_user(api, world.controller)  # confirmed it as non-PO: may not also approve (APR-05)
+    assert decide(api, inv, expect=403)
+    as_user(api, world.owner)
     assert decide(api, inv)["status"] == "approved"
 
 

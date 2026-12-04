@@ -210,6 +210,16 @@ DECISION_ROLES = frozenset(
     r for r, perms in ROLE_PERMISSIONS.items() if P.APPROVALS_DECIDE in perms
 )
 
+# Roles carrying financial decision authority. Only an owner may grant them, change them or
+# manage members who hold them (TRIAGE decision 1, D-67): an administrator must not be able to
+# mint an approver identity it controls.
+FINANCIAL_AUTHORITY_PERMISSIONS = frozenset(
+    {P.APPROVALS_DECIDE, P.EXCEPTIONS_ACCEPT_FINANCIAL, P.PURCHASE_ORDERS_APPROVE}
+)
+APPROVAL_AUTHORITY_ROLES = frozenset(
+    r for r, perms in ROLE_PERMISSIONS.items() if perms & FINANCIAL_AUTHORITY_PERMISSIONS
+)
+
 # Roles whose project-specific access depends on explicit project assignment.
 PROJECT_SCOPED_ROLES = frozenset({Role.PROJECT_MANAGER, Role.SITE_SUPERVISOR})
 

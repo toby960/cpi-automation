@@ -50,7 +50,7 @@ export function POEditor({
   const total = sumAmounts([subtotal, d.tax_amount || '0', d.shipping_amount || '0'])
   const setLine = (i: number, patch: Partial<LineDraft>) =>
     setD((x) => ({ ...x, lines: x.lines.map((l, j) => (j === i ? { ...l, ...patch } : l)) }))
-  const input = 'mt-1 w-full rounded border border-slate-300 px-2 py-1.5'
+  const input = 'mt-1 min-h-11 w-full min-w-0 rounded border border-slate-300 px-2 py-1.5 md:min-h-0'
   const serverDetails =
     error instanceof ApiError && Array.isArray(error.details) ? (error.details as { msg?: string; loc?: unknown[] }[]) : []
 
@@ -73,7 +73,7 @@ export function POEditor({
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {mode !== 'revise' && (
           <>
-            <label className="text-sm">
+            <label className="min-w-0 text-sm">
               <span className="font-medium text-slate-700">Project *</span>
               <select className={input} value={d.project_id} onChange={(e) => setD({ ...d, project_id: e.target.value })}>
                 <option value="">Select…</option>
@@ -84,7 +84,7 @@ export function POEditor({
                 ))}
               </select>
             </label>
-            <label className="text-sm">
+            <label className="min-w-0 text-sm">
               <span className="font-medium text-slate-700">Vendor * (active, approved)</span>
               <select className={input} value={d.vendor_id} onChange={(e) => setD({ ...d, vendor_id: e.target.value })}>
                 <option value="">Select…</option>
@@ -97,99 +97,92 @@ export function POEditor({
             </label>
           </>
         )}
-        <label className="text-sm">
+        <label className="min-w-0 text-sm">
           <span className="font-medium text-slate-700">Expected delivery</span>
           <input type="date" className={input} value={d.expected_delivery_date} onChange={(e) => setD({ ...d, expected_delivery_date: e.target.value })} />
         </label>
-        <label className="text-sm">
+        <label className="min-w-0 text-sm">
           <span className="font-medium text-slate-700">Payment terms</span>
           <input className={input} value={d.payment_terms} placeholder="Vendor default" onChange={(e) => setD({ ...d, payment_terms: e.target.value })} />
         </label>
-        <label className="text-sm sm:col-span-2">
+        <label className="min-w-0 text-sm sm:col-span-2">
           <span className="font-medium text-slate-700">Delivery address</span>
           <input className={input} value={d.delivery_address} onChange={(e) => setD({ ...d, delivery_address: e.target.value })} />
         </label>
       </div>
 
-      <div className="overflow-x-auto">
-        <table className="min-w-full text-left text-sm">
-          <caption className="mb-1 text-left font-medium">Lines</caption>
-          <thead className="text-slate-600">
-            <tr>
-              <th scope="col" className="pr-2 font-medium">Material</th>
-              <th scope="col" className="pr-2 font-medium">Description *</th>
-              <th scope="col" className="pr-2 font-medium">Qty *</th>
-              <th scope="col" className="pr-2 font-medium">Unit *</th>
-              <th scope="col" className="pr-2 font-medium">Unit price *</th>
-              <th scope="col" className="pr-2 font-medium">Cost code</th>
-              <th scope="col" className="pr-2 text-right font-medium">Line total</th>
-              <th scope="col" className="sr-only">Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {d.lines.map((l, i) => (
-              <tr key={l.id ?? `new-${i}`} className="align-top">
-                <td className="py-1 pr-2">
-                  <select
-                    aria-label={`Line ${i + 1} material`}
-                    className="w-40 rounded border border-slate-300 px-1 py-1"
-                    value={l.material_id}
-                    onChange={(e) => {
-                      const m = materials.data?.items.find((x) => x.id === e.target.value)
-                      setLine(i, m ? { material_id: m.id, description: m.name, unit_of_measure: m.default_unit } : { material_id: '' })
-                    }}
-                  >
-                    <option value="">—</option>
-                    {materials.data?.items.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.sku_or_code}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="py-1 pr-2">
-                  <input aria-label={`Line ${i + 1} description`} className="w-56 rounded border border-slate-300 px-1.5 py-1" value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} />
-                </td>
-                <td className="py-1 pr-2">
-                  <input aria-label={`Line ${i + 1} quantity`} inputMode="decimal" className="w-20 rounded border border-slate-300 px-1.5 py-1" value={l.quantity_ordered} onChange={(e) => setLine(i, { quantity_ordered: e.target.value })} />
-                </td>
-                <td className="py-1 pr-2">
-                  <input aria-label={`Line ${i + 1} unit`} className="w-16 rounded border border-slate-300 px-1.5 py-1" value={l.unit_of_measure} onChange={(e) => setLine(i, { unit_of_measure: e.target.value })} />
-                </td>
-                <td className="py-1 pr-2">
-                  <input aria-label={`Line ${i + 1} unit price`} inputMode="decimal" className="w-24 rounded border border-slate-300 px-1.5 py-1" value={l.unit_price} onChange={(e) => setLine(i, { unit_price: e.target.value })} />
-                </td>
-                <td className="py-1 pr-2">
-                  <select aria-label={`Line ${i + 1} cost code`} className="w-36 rounded border border-slate-300 px-1 py-1" value={l.cost_code_id} onChange={(e) => setLine(i, { cost_code_id: e.target.value })}>
-                    <option value="">—</option>
-                    {codes.data?.items.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.code} · {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </td>
-                <td className="py-1 pr-2 text-right tabular-nums">{formatMoney(totals[i])}</td>
-                <td className="py-1">
-                  <Button variant="secondary" disabled={d.lines.length === 1} onClick={() => setD({ ...d, lines: d.lines.filter((_, j) => j !== i) })}>
-                    Remove
-                  </Button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <Button variant="secondary" className="mt-2" onClick={() => setD({ ...d, lines: [...d.lines, { ...EMPTY_LINE }] })}>
+      <fieldset className="min-w-0 space-y-2">
+        <legend className="mb-1 font-medium">Lines</legend>
+        {d.lines.map((l, i) => (
+          <div key={l.id ?? `new-${i}`} className="grid grid-cols-2 gap-2 rounded border border-slate-200 p-2 sm:grid-cols-6 lg:grid-cols-12" data-testid="po-line">
+            <label className="col-span-2 min-w-0 text-sm sm:col-span-2 lg:col-span-2">
+              <span className="text-slate-700">Material</span>
+              <select
+                aria-label={`Line ${i + 1} material`}
+                className={input}
+                value={l.material_id}
+                onChange={(e) => {
+                  const m = materials.data?.items.find((x) => x.id === e.target.value)
+                  setLine(i, m ? { material_id: m.id, description: m.name, unit_of_measure: m.default_unit } : { material_id: '' })
+                }}
+              >
+                <option value="">—</option>
+                {materials.data?.items.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.sku_or_code}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="col-span-2 min-w-0 text-sm sm:col-span-4 lg:col-span-3">
+              <span className="text-slate-700">Description *</span>
+              <input aria-label={`Line ${i + 1} description`} className={input} value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} />
+            </label>
+            <label className="min-w-0 text-sm lg:col-span-1">
+              <span className="text-slate-700">Qty *</span>
+              <input aria-label={`Line ${i + 1} quantity`} inputMode="decimal" className={input} value={l.quantity_ordered} onChange={(e) => setLine(i, { quantity_ordered: e.target.value })} />
+            </label>
+            <label className="min-w-0 text-sm lg:col-span-1">
+              <span className="text-slate-700">Unit *</span>
+              <input aria-label={`Line ${i + 1} unit`} className={input} value={l.unit_of_measure} onChange={(e) => setLine(i, { unit_of_measure: e.target.value })} />
+            </label>
+            <label className="min-w-0 text-sm lg:col-span-1">
+              <span className="text-slate-700">Unit price *</span>
+              <input aria-label={`Line ${i + 1} unit price`} inputMode="decimal" className={input} value={l.unit_price} onChange={(e) => setLine(i, { unit_price: e.target.value })} />
+            </label>
+            <label className="col-span-1 min-w-0 text-sm sm:col-span-2 lg:col-span-2">
+              <span className="text-slate-700">Cost code</span>
+              <select aria-label={`Line ${i + 1} cost code`} className={input} value={l.cost_code_id} onChange={(e) => setLine(i, { cost_code_id: e.target.value })}>
+                <option value="">—</option>
+                {codes.data?.items.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.code} · {c.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="min-w-0 text-sm lg:col-span-1">
+              <span className="text-slate-700">Line total</span>
+              <p className="mt-1 py-1.5 tabular-nums">{formatMoney(totals[i])}</p>
+            </div>
+            <div className="flex items-end lg:col-span-1">
+              <Button variant="secondary" aria-label={`Remove line ${i + 1}`} disabled={d.lines.length === 1} onClick={() => setD({ ...d, lines: d.lines.filter((_, j) => j !== i) })}>
+                Remove
+              </Button>
+            </div>
+          </div>
+        ))}
+        <Button variant="secondary" onClick={() => setD({ ...d, lines: [...d.lines, { ...EMPTY_LINE }] })}>
           Add line
         </Button>
-      </div>
+      </fieldset>
 
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <label className="text-sm">
+        <label className="min-w-0 text-sm">
           <span className="font-medium text-slate-700">Tax</span>
           <input inputMode="decimal" className={input} value={d.tax_amount} onChange={(e) => setD({ ...d, tax_amount: e.target.value })} />
         </label>
-        <label className="text-sm">
+        <label className="min-w-0 text-sm">
           <span className="font-medium text-slate-700">Shipping</span>
           <input inputMode="decimal" className={input} value={d.shipping_amount} onChange={(e) => setD({ ...d, shipping_amount: e.target.value })} />
         </label>

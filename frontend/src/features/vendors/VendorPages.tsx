@@ -5,6 +5,7 @@ import { ResourceDetailPage } from '../../components/ResourceDetailPage'
 import { ResourceListPage } from '../../components/ResourceListPage'
 import { StatusBadge } from '../../components/ui'
 import type { Vendor } from '../../lib/api/types'
+import { useMe } from '../../lib/auth/session'
 import { formatDate } from '../../lib/formatting/format'
 
 const STATUS_OPTIONS = ['pending', 'active', 'suspended', 'archived'].map((s) => ({
@@ -26,6 +27,13 @@ const FIELDS: FieldSpec[] = [
   { name: 'remit_to_address', label: 'Remit-to address', type: 'textarea', maxLength: 5000 },
 ]
 
+/** Payment details (remit-to, accounting ID) are owner/finance only (SEC-05); others never send them. */
+const PAYMENT_FIELDS = new Set(['external_accounting_id', 'remit_to_address'])
+function useVendorFields(): FieldSpec[] {
+  const role = useMe().data?.active_organization?.role
+  return role === 'owner' || role === 'finance_controller' ? FIELDS : FIELDS.filter((f) => !PAYMENT_FIELDS.has(f.name))
+}
+
 function toValues(v: Vendor): FormValues {
   return {
     vendor_code: v.vendor_code,
@@ -44,13 +52,16 @@ function toValues(v: Vendor): FormValues {
 
 export function VendorsPage() {
   const [status, setStatus] = useState('')
+  const fields = useVendorFields()
   return (
     <ResourceListPage<Vendor>
       title="Vendors"
+      itemLabel="vendor"
+      rowLabel={(v) => `${v.vendor_code} · ${v.display_name}`}
       resource="vendors"
       searchLabel="Search code or name"
       managePermission="vendors:manage"
-      createFields={FIELDS}
+      createFields={fields}
       createDefaults={{ status: 'pending', approved_vendor: false }}
       detailPath={(v) => `/vendors/${v.id}`}
       extraParams={status ? { status } : undefined}
@@ -59,7 +70,7 @@ export function VendorsPage() {
         <label className="text-sm">
           <span className="block font-medium text-slate-700">Status</span>
           <select
-            className="mt-1 rounded border border-slate-300 px-2 py-1.5"
+            className="mt-1 min-h-11 rounded border border-slate-300 px-2 py-1.5 md:min-h-0"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
@@ -73,9 +84,9 @@ export function VendorsPage() {
         </label>
       }
       columns={[
-        { header: 'Vendor', cell: (v) => v.display_name },
-        { header: 'Code', cell: (v) => v.vendor_code },
-        { header: 'Status', cell: (v) => <StatusBadge status={v.status} /> },
+        { header: 'Vendor', cell: (v) => <span className="line-clamp-2 [overflow-wrap:anywhere]" title={v.display_name}>{v.display_name}</span> },
+        { header: 'Code', cell: (v) => v.vendor_code, nowrap: true },
+        { header: 'Status', cell: (v) => <StatusBadge status={v.status} />, nowrap: true },
         { header: 'Approved', cell: (v) => (v.approved_vendor ? 'Yes' : 'No') },
         { header: 'Terms', cell: (v) => v.payment_terms ?? '—' },
       ]}
@@ -84,6 +95,7 @@ export function VendorsPage() {
 }
 
 export function VendorDetailPage() {
+  const fields = useVendorFields()
   return (
     <ResourceDetailPage<Vendor>
       resource="vendors"
@@ -95,7 +107,7 @@ export function VendorDetailPage() {
         </span>
       )}
       managePermission="vendors:manage"
-      editFields={FIELDS}
+      editFields={fields}
       toFormValues={toValues}
       details={(v) => [
         ['Legal name', v.legal_name],

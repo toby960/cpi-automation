@@ -114,9 +114,16 @@ def test_low_confidence_on_critical_field_requires_review() -> None:
     ],
 )
 def test_schema_violations_force_review(mutation: dict[str, Any]) -> None:
+    # INV-07: only the offending field is blanked and named; valid fields are kept.
     outcome = validate_extraction(INV, {**_valid(), **mutation}, source_text="")
-    assert outcome.data is None
-    assert "Extraction did not match the expected schema" in outcome.review_reasons
+    (bad,) = mutation
+    assert outcome.needs_review
+    assert f"Field could not be read: {bad}" in outcome.review_reasons
+    assert outcome.data is not None
+    assert outcome.data.get(bad) is None and "approved" not in outcome.data
+    assert outcome.data["invoice_number"] == _valid()["invoice_number"]
+    assert outcome.data["line_items"]
+    assert any(e["field"] == bad and bad in e["message"] for e in outcome.validation_errors)
 
 
 def test_unknown_document_type_goes_to_manual_review() -> None:
@@ -190,7 +197,9 @@ def test_openai_output_with_extra_authority_fields_is_rejected() -> None:
     provider, _ = _fake_openai(json.dumps({**_valid(), "approved": True, "confidence": []}))
     result = provider.extract(ExtractionRequest(INV, "text"))
     outcome = validate_extraction(INV, result.raw, source_text="text")
-    assert outcome.data is None and outcome.needs_review
+    assert outcome.needs_review and outcome.data is not None
+    assert "approved" not in outcome.data  # dropped, never passed on
+    assert "Field could not be read: approved" in outcome.review_reasons
 
 
 def test_openai_malformed_output_is_permanent_error() -> None:

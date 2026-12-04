@@ -300,9 +300,12 @@ class FulfillmentOut(ResponseModel):
     ordered_amount: AmountField
     received_value: AmountField
     invoiced_amount: AmountField
-    quantity_open: Decimal
-    quantity_accepted: Decimal
-    quantity_remaining: Decimal
+    invoiced_pending_amount: AmountField
+    unit_of_measure: str | None
+    mixed_units: bool
+    quantity_open: Decimal | None
+    quantity_accepted: Decimal | None
+    quantity_remaining: Decimal | None
     percent_received: Decimal | None
     overdue: bool
     deliveries: int
@@ -329,6 +332,8 @@ def po_fulfillment_csv(
         "ordered_amount",
         "received_value",
         "invoiced_amount",
+        "invoiced_pending_amount",
+        "unit_of_measure",
         "quantity_open",
         "quantity_accepted",
         "quantity_remaining",

@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 
 import { Button, Card, ErrorState, Loading, PageHeader } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
 import { api } from '../../lib/api/client'
 import { usePermission } from '../../lib/auth/session'
 
@@ -32,6 +33,7 @@ const FIELDS: { section: Section; key: string; label: string; help: string; step
 
 export function OrganizationSettingsPage() {
   const qc = useQueryClient()
+  const confirm = useConfirm()
   const canManage = usePermission('org:manage')
   const org = useQuery({ queryKey: ['organization'], queryFn: () => api.get<Org>('/organizations/current') })
   const view = useQuery({ queryKey: ['organization', 'settings'], queryFn: () => api.get<SettingsView>('/organizations/current/settings') })
@@ -58,15 +60,19 @@ export function OrganizationSettingsPage() {
     saveOrg.mutate({ name: String(f.get('name')).trim(), legal_name: String(f.get('legal_name')).trim(), timezone: String(f.get('timezone')).trim() })
   }
 
-  function onSettings(e: FormEvent<HTMLFormElement>) {
+  async function onSettings(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (!view.data) return
     const f = new FormData(e.currentTarget)
     const next: Settings = { matching: { ...view.data.settings.matching }, receiving: { ...view.data.settings.receiving }, extraction: { ...view.data.settings.extraction } }
     for (const fd of FIELDS) next[fd.section][fd.key] = String(f.get(`${fd.section}.${fd.key}`)).trim()
-    if (window.confirm('Change control settings? This affects how future invoices and deliveries are checked.')) {
-      saveSettings.mutate({ ...next, reason: String(f.get('reason')).trim() })
-    }
+    const reason = String(f.get('reason')).trim()
+    const ok = await confirm({
+      title: 'Change control settings?',
+      body: 'This changes how future invoices and deliveries are checked (tolerances and review thresholds). Past matches keep the policy version they used.',
+      confirmLabel: 'Save control settings',
+    })
+    if (ok) saveSettings.mutate({ ...next, reason })
   }
 
   return (

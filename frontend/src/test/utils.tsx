@@ -4,6 +4,8 @@ import type { ReactElement } from 'react'
 import { MemoryRouter } from 'react-router'
 import { vi } from 'vitest'
 
+import { ConfirmProvider } from '../components/ConfirmDialog'
+import { ToastProvider } from '../components/Toast'
 import type { Me } from '../lib/api/types'
 
 export function renderWithProviders(ui: ReactElement, { route = '/', me }: { route?: string; me?: Me | null } = {}) {
@@ -11,7 +13,11 @@ export function renderWithProviders(ui: ReactElement, { route = '/', me }: { rou
   if (me !== undefined) client.setQueryData(['me'], me)
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>
+      <ToastProvider>
+        <ConfirmProvider>
+          <MemoryRouter initialEntries={[route]}>{ui}</MemoryRouter>
+        </ConfirmProvider>
+      </ToastProvider>
     </QueryClientProvider>,
   )
 }

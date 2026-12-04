@@ -19,6 +19,26 @@ _SIGNATURES: tuple[tuple[bytes, str], ...] = (
 )
 # PDF features that can execute or carry payloads; not needed for invoices.
 _ACTIVE_PDF_KEYS = ("/JavaScript", "/JS", "/Launch", "/EmbeddedFile", "/RichMedia", "/XFA")
+# Action types (the *value* of /S in an action dictionary) that run code, open other files or
+# programs, or send data out (QA SEC-04). GoTo (same document) and user-clicked web links stay.
+_DENIED_ACTIONS = frozenset(
+    {
+        "/JavaScript",
+        "/Launch",
+        "/GoToR",
+        "/GoToE",
+        "/SubmitForm",
+        "/ImportData",
+        "/RichMediaExecute",
+        "/Rendition",
+        "/Movie",
+        "/Sound",
+    }
+)
+# Keys whose actions run without a click (document open, page open, field events).
+_AUTOMATIC_ACTION_KEYS = frozenset({"/OpenAction", "/AA"})
+# Schemes a user-clicked /URI link may use; anything else (file:, smb:, javascript:) is refused.
+_SAFE_URI_PREFIXES = ("http://", "https://", "mailto:")
 
 
 class UnsupportedFileError(AppError):
@@ -43,23 +63,44 @@ def sniff_content_type(data: bytes) -> str:
     raise UnsupportedFileError("Only PDF, PNG and JPEG files are accepted")
 
 
-def _contains_active_content(reader: PdfReader) -> bool:
-    seen: set[int] = set()
+def _is_denied_action(action: dict[object, object], automatic: bool) -> bool:
+    kind = str(action.get("/S", ""))
+    if kind in _DENIED_ACTIONS:
+        return True
+    if kind == "/URI":
+        if automatic:  # a web request made just by opening the file
+            return True
+        target = action.get("/URI")
+        target = target.get_object() if hasattr(target, "get_object") else target
+        uri = str(target or "").strip().lower()
+        return not uri.startswith(_SAFE_URI_PREFIXES)
+    return False
 
-    def walk(obj: object, depth: int) -> bool:
-        if depth > 25 or id(obj) in seen:
-            return False
-        seen.add(id(obj))
+
+def _contains_active_content(reader: PdfReader) -> bool:
+    seen: set[tuple[int, bool]] = set()
+
+    def walk(obj: object, depth: int, automatic: bool) -> bool:
         resolved = obj.get_object() if hasattr(obj, "get_object") else obj
+        # Keyed on the resolved object (cached by the reader, so its id is stable); an
+        # IndirectObject wrapper is a temporary whose id can be reused.
+        if depth > 25 or (id(resolved), automatic) in seen:
+            return False
+        seen.add((id(resolved), automatic))
         if isinstance(resolved, dict):
             if any(key in resolved for key in _ACTIVE_PDF_KEYS):
                 return True
-            return any(walk(v, depth + 1) for v in resolved.values())
+            if _is_denied_action(resolved, automatic):
+                return True
+            return any(
+                walk(v, depth + 1, automatic or k in _AUTOMATIC_ACTION_KEYS)
+                for k, v in resolved.items()
+            )
         if isinstance(resolved, list):
-            return any(walk(v, depth + 1) for v in resolved)
+            return any(walk(v, depth + 1, automatic) for v in resolved)
         return False
 
-    return walk(reader.trailer, 0)
+    return walk(reader.trailer, 0, False)
 
 
 def check_pdf(data: bytes) -> int:
@@ -75,7 +116,10 @@ def check_pdf(data: bytes) -> int:
     except (PdfReadError, ValueError, KeyError, TypeError, RecursionError) as exc:
         raise UnsafeFileError("The PDF could not be read; it may be damaged") from exc
     if active:
-        raise UnsafeFileError("PDFs with scripts, attachments or launch actions are not accepted")
+        raise UnsafeFileError(
+            "PDFs with scripts, attachments, launch or form-submit actions, links to other "
+            "files, or automatic web links are not accepted"
+        )
     if pages == 0:
         raise UnsafeFileError("The PDF has no pages")
     return pages

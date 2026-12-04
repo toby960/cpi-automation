@@ -40,8 +40,8 @@ export function draftFromPO(po: PODetail): PODraft {
     expected_delivery_date: po.expected_delivery_date ?? '',
     delivery_address: po.delivery_address ?? '',
     payment_terms: po.payment_terms ?? '',
-    tax_amount: po.tax_amount,
-    shipping_amount: po.shipping_amount,
+    tax_amount: po.tax_amount ?? '0.00',
+    shipping_amount: po.shipping_amount ?? '0.00',
     notes: po.notes ?? '',
     reason: '',
     lines: po.lines.map((l) => ({
@@ -50,7 +50,7 @@ export function draftFromPO(po: PODetail): PODraft {
       description: l.description,
       quantity_ordered: l.quantity_ordered,
       unit_of_measure: l.unit_of_measure,
-      unit_price: l.unit_price,
+      unit_price: l.unit_price ?? '',
       cost_code_id: l.cost_code_id ?? '',
     })),
   }

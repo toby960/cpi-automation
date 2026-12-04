@@ -114,3 +114,17 @@ export function toApiValue(kind: FieldKind, value: string): string | number | nu
   if (!v) return null
   return kind === 'int' ? Number.parseInt(v, 10) : v
 }
+
+/** What an invoice extraction lacks to become an invoice (INV-04): a number and at least one line. */
+export function invoiceGaps(data: Record<string, unknown> | null | undefined): string[] {
+  const gaps: string[] = []
+  const number = data?.invoice_number
+  if (typeof number !== 'string' || !number.trim()) gaps.push('an invoice number')
+  const total = data?.total_amount
+  if (total === null || total === undefined || String(total).trim() === '') gaps.push('a total')
+  const lines = data?.line_items
+  if (!Array.isArray(lines) || lines.length === 0) gaps.push('at least one line item')
+  else if ((lines as Record<string, unknown>[]).some((l) => !String(l.quantity ?? '').trim() || !String(l.unit_price ?? '').trim()))
+    gaps.push('a quantity and unit price on every line')
+  return gaps
+}

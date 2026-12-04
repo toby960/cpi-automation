@@ -32,6 +32,10 @@ ALLOWED: dict[RequisitionStatus, frozenset[RequisitionStatus]] = {
 EDITABLE = frozenset({S.DRAFT, S.NEEDS_INFORMATION})
 
 
+def article(word: str) -> str:
+    return "An" if word[:1].lower() in "aeiou" else "A"
+
+
 def ensure_transition(current: RequisitionStatus, target: RequisitionStatus) -> None:
     if target not in ALLOWED[current]:
         raise RequisitionTransitionError(

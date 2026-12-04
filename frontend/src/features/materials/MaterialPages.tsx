@@ -26,6 +26,8 @@ export function MaterialsPage() {
   return (
     <ResourceListPage<Material>
       title="Materials"
+      itemLabel="material"
+      rowLabel={(m) => m.sku_or_code}
       resource="materials"
       searchLabel="Search code or name"
       managePermission="materials:manage"
@@ -34,11 +36,11 @@ export function MaterialsPage() {
       detailPath={(m) => `/materials/${m.id}`}
       emptyText="No materials match."
       columns={[
-        { header: 'Code', cell: (m) => m.sku_or_code },
+        { header: 'Code', cell: (m) => m.sku_or_code, nowrap: true },
         { header: 'Name', cell: (m) => m.name },
         { header: 'Category', cell: (m) => m.category ?? '—' },
         { header: 'Unit', cell: (m) => m.default_unit },
-        { header: 'Status', cell: (m) => <StatusBadge status={m.active ? 'active' : 'inactive'} /> },
+        { header: 'Status', nowrap: true, cell: (m) => <StatusBadge status={m.active ? 'active' : 'inactive'} /> },
       ]}
     />
   )

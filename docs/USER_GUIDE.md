@@ -38,9 +38,36 @@ approve" is flagged and sent to review; it changes nothing.
    does not include it. Pages and buttons you cannot use are hidden or disabled, and the server
    enforces the same limits.
 
-Menu items (shown if permitted): Overview, Projects, Requisitions, Purchase orders, Deliveries,
-Vendors, Materials, Cost codes, Documents, Invoices, Exceptions, Approvals, Accounting, Reports,
-Members, Organization settings, Approval policies, Audit log (roles with audit access: owner, administrator, finance controller, auditor).
+Menu items (shown if permitted), grouped: Overview, Projects; **Procurement** (Requisitions,
+Purchase orders, Deliveries); **Accounts payable** (Documents, Invoices, Exceptions, Approvals,
+Accounting); **Vendors and catalogue** (Vendors, Materials, Cost codes); **Oversight** (Reports,
+Audit log for owner, administrator, finance controller, auditor); **Settings** (Members, Approval
+policies, Organization settings). Site supervisors also get **Record a delivery** right below
+Overview.
+
+**On a phone or narrow window** the menu is folded behind the **Menu** button in the header (your
+organization, **Account** and **Sign out** are there too). **Close menu**, the Esc key, or opening a
+page closes it again. Wide tables scroll sideways inside their box ("Scroll sideways to see all
+columns"); the page itself never does.
+
+**Keyboard:** the first Tab on every page offers **Skip to main content**. After you open another
+page, focus moves to that page's content. On **Reports**, the arrow keys move between tabs.
+
+**Feedback and confirmations:** after the server confirms an action (created, saved, approved,
+resolved, exported…), a short message appears at the bottom of the screen and is read out by screen
+readers. Actions that commit money or cannot be undone (approve, reject, send, cancel, export,
+resolve, role changes…) open a confirmation box that names the record, the amount and the action
+on its button (for example **Approve $9,000.00**). **Cancel** or Esc closes it without doing
+anything; for destructive actions Cancel is the pre-selected button.
+
+The browser tab shows the page name (for example "Invoice INV-ABC-1048 | Construction Ops"). An
+address that does not exist shows **Page not found** with a link back to Overview. A page your role
+cannot use shows **Access restricted**, your role, and whom to ask. If the server cannot be reached,
+the app keeps its frame and shows a banner or a **Try again** button; errors that cannot succeed on
+retry (not found, not allowed) do not offer one.
+
+Forms mark required fields with **\***, check them before sending, put each message under its field,
+and move the cursor to the first problem. A message disappears as soon as you change that field.
 
 Not in the product yet: an Integrations page, RFQ/Quotation as separate menu
 items (they live inside a requisition), and a Payment Readiness page.
@@ -89,12 +116,14 @@ You cannot approve your own request (separation of duties).
 
 ### Receive a delivery (works on a phone)
 
-1. Open **Deliveries** and select **Record delivery**, or open the PO and select **Record
+1. Select **Record a delivery** (menu or Overview), or open the PO and select **Record
    delivery**. Pick the purchase order the goods arrived against (only POs open for receiving on
    your projects are listed).
-2. For each PO line you received, enter **Delivered**, and if different, **Accepted**, **Damaged**,
-   and **Rejected**. Leave **Accepted** blank to mean "same as delivered". Add **Condition notes**
-   if useful. The line shows ordered, accepted so far, and **remaining**.
+2. For each PO line you received, enter **Delivered**, and if any, **Damaged** and **Rejected**.
+   Leave **Accepted** blank and it is calculated as delivered − damaged − rejected (the line says
+   which number will be recorded); type a number to override it. Add **Condition notes** if useful.
+   The line shows ordered, accepted so far, and **remaining**. If something does not add up, the
+   message appears on that line and the screen scrolls to the field to fix.
 3. Under **Delivery details**, optionally enter **Carrier / bill of lading** and **Notes**.
 4. Select **Confirm delivery**. Retrying the same screen does not create a second delivery.
 5. If you enter more than the PO allows, the server refuses. Ask procurement or finance to record
@@ -147,14 +176,21 @@ resolutions), Reports.
    "(no email)"), add **Additional note to suppliers**, and select **Draft RFQ**.
 3. Check **Preview email**, then select **Send RFQ** and confirm. Email is a mock: the RFQ is
    recorded and marked sent, but nothing is delivered to a real mailbox.
-4. As quotes arrive, enter them under **Add a quotation** (**Quote vendor**, **Quote #**, price,
-   **Lead time (days)**, **Terms**, then **Add quote**), or choose an uploaded quotation under
-   **Add from document**.
+4. As quotes arrive, enter them under **Add a quotation**: **Quote vendor**, **Quote #**, **Lead
+   time (days)**, **Terms**, **Valid until**, and a unit price for each requested item (leave an item
+   blank if the vendor did not quote it), then **Add quote**. If you keyed the prices in from an
+   uploaded quotation file, pick it under **Keyed in from document** so the quote stays traceable.
+   Or choose an extracted quotation under **Add from document**. A quotation file whose extraction
+   still needs review is listed as "Not ready yet": AP, finance or an owner reviews it on its
+   document page, or you enter the prices by hand. **Discard draft** removes an RFQ that was not
+   sent.
 5. **Quote comparison (calculated by the system)** shows each vendor's total for the quantity you
    need, delivery, whether it is on time, terms, validity, and issues. One row may be tagged
    **Recommended**, with reasons listed below the table.
 6. Select **Select** on the quote you choose and confirm. If it is not the recommended quote, enter
-   a **Reason** first.
+   a **Reason** first. Quotes for less than the requested quantity are labelled **Short quantity -
+   not recommended**. Until the request is converted you can **Change selection to this** on another
+   quote (a reason is required).
 7. Select **Create draft purchase order**. This only creates a draft; it still needs PO approval.
 
 ### Create, approve, send, and receive against a PO
@@ -167,10 +203,13 @@ resolutions), Reports.
    requires. You cannot approve a PO you created.
 3. When the status is "Approved", select **Mark as sent** and confirm. **This only records the PO as
    sent. It does not email the supplier in this version.**
-4. When the supplier confirms, select **Vendor acknowledged**.
+4. When the supplier confirms, select **Vendor acknowledged** (offered once per sending, also after
+   deliveries started). **Submit for approval** is not offered again for a re-opened draft that was
+   already sent; use a change order.
 5. After sending, quantity, price, vendor, or terms changes go through **Change order...** with a
    **Reason for change**, and are re-approved (**Submit change order for approval**).
-6. **Cancel PO** and **Close PO** need a reason in **Reason (cancel / close)**.
+6. **Cancel PO** and **Close PO** need a reason in **Reason (cancel / close)**. Once goods have been
+   received, Cancel is not offered: close the PO instead.
 7. Deliveries recorded against the PO appear in **Lines and receiving** (ordered, accepted,
    damaged/rejected, remaining). On **Deliveries**, you can **Reverse delivery** (with a reason) to
    correct a mistake; the original stays on record.
@@ -197,7 +236,24 @@ read access to POs and deliveries.
    reconcile.
 5. Select **Accept extraction** and confirm. (**Reject document** marks it unusable. **Re-run
    extraction** or **Retry extraction** reprocesses it.)
-6. Select **Create invoice**. The system matches the invoice immediately.
+6. Select **Create invoice**. The system matches the invoice immediately. The button is only shown
+   when the reviewed data has an invoice number and at least one line; otherwise the page says what
+   is missing and offers **Enter invoice manually** (pre-filled from the document, which stays
+   linked). **Accept extraction** is likewise disabled until an invoice has a number and a line.
+   An accepted document with no invoice yet can be corrected and accepted again; once an invoice
+   exists, the page links to it.
+
+**Paper invoices or unusable extractions:** **Invoices** > **New invoice**. Enter the number, vendor,
+optional purchase order (only that vendor's POs; "No purchase order" for non-PO invoices), dates,
+lines, tax, shipping, discount and **Total as printed**. The form shows lines + tax + shipping −
+discount next to the printed total; a difference is allowed but will raise a total-mismatch
+exception. Nothing is guessed: vendor and PO are always your choice.
+
+**Correcting an invoice:** on an invoice that is still open (matching, exception, pending approval),
+select **Correct invoice data** (or use **Fix vendor / purchase order**, shown automatically for
+vendor/PO exceptions). You can change the number, vendor, PO (including "No purchase order"), dates,
+amounts and lines; **Save and re-match** sends only what changed, records before/after values in the
+audit trail, and re-runs matching.
 7. Open **Invoices** to see status. Matching either raises exceptions (status "Exception") or
    passes and opens an approval request automatically (status "Pending approval").
 
@@ -227,7 +283,8 @@ tolerance is 2%; your administrator may have changed it.
 4. To fix the cause, correct it and select **Re-run matching** on the invoice. Exceptions that no
    longer apply clear automatically. Examples: record the late delivery; use **Fix vendor /
    purchase order** then **Save and re-match**; link the right PO line in the evidence table.
-5. Options under **Resolution** depend on your authority:
+5. Choose a **Resolution** (nothing is pre-selected; **Resolve** stays disabled until you choose one
+   and write a note). Options depend on your authority:
    - **Confirm duplicate (rejects this invoice)** and **Resolved externally (then re-run matching)**
      are available to AP.
    - **Accept variance (finance)**, **Not a duplicate (finance)**, and **Approve as non-PO invoice
@@ -253,6 +310,11 @@ A blocking exception stops the invoice from moving to approval.
    **Download CSV of ready bills**, import the file into your accounting system yourself, then on
    each invoice enter the **Reference assigned by the accounting system** and select **Record as
    imported**.
+
+6. If a vendor accounting ID or GL account used by the invoice changed after approval, the card says
+   so; a person other than the one who changed the mapping selects **Confirm mapping changes**
+   before export. Owners and finance can **Abandon export** (with a reason) for an attempt that is
+   stuck, after checking the accounting system.
 
 An exported invoice is locked. Credit notes, un-export, and edits after export are not supported.
 
@@ -301,13 +363,14 @@ deliveries, and source document. Anyone who can read the record can see its time
 out) and **Create a new organization** (you become its owner; default approval policies are
 installed; an installation can turn this off). If an administrator invites you, they give you a
 one-time link to the **Accept your invitation** page; it expires after 7 days, works once, and you
-choose a password of at least 12 characters (or leave it blank to join with an existing account). A
-**Set a new password** link from an administrator expires after 24 hours.
+choose **No, I'm new here** and a password of at least 12 characters, or **Yes** and the current
+password of your existing account. A **Set a new password** link from an owner expires after 24 hours.
 
 ## Everyone: notifications
 
 **Notifications** (header) lists approval requests, reminders, and escalations. **Mark all read**
-clears the count. Notifications also appear for overdue approvals. Reminders come from a background
+clears the count; when more are unread than shown, the panel says so. Esc or a click outside closes
+the panel. Notifications also appear for overdue approvals. Reminders come from a background
 job; see the [ADMIN_GUIDE.md](ADMIN_GUIDE.md).
 
 ## Reports and Overview
@@ -333,6 +396,19 @@ sample (5 records; 3 for vendor rates). AP aging does not track payments, so exp
 in aging unless excluded. Demo figures are seed data, not results from a real customer. See
 [REPORTING.md](REPORTING.md) for definitions.
 
+## Approvals and policies (approvers, owners, finance)
+
+On an approval panel, **Reassign step N…** lists only people who can take that step; choose one,
+write a reason in the comment box, and select **Reassign**. Owners, administrators and finance can
+**Re-route (after fixing the policy)**, which restarts a pending request with the current policy.
+On **Approval policies**, **Deactivated policies** lists policies that can be restored with
+**Restore**.
+
+## Audit log
+
+Filter by **Action starts with**, **Record type**, **Record ID**, **From date** and **To date**.
+Each row names the action in words and links to the record when it has a page.
+
 ## Current limitations
 
 - No payments, no bank connection, no supplier portal.
@@ -347,3 +423,7 @@ in aging unless excluded. Demo figures are seed data, not results from a real cu
 - No natural-language reporting questions.
 - Credit notes and corrections after export are not supported.
 - Matching supports one-vendor, single-currency, positive invoices; unusual cases go to exceptions.
+- Site supervisors do not see prices or amounts on POs, requisitions or deliveries; those columns
+  are hidden for them.
+- No dark mode. Date fields use the browser's date picker, so their display format follows the
+  browser language. Times are shown in the browser's time zone, not the organization's.

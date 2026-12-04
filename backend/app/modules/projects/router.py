@@ -29,6 +29,7 @@ from app.core.tenancy import OrgContext
 from app.modules.audit.service import record_audit
 from app.modules.auth.dependencies import require
 from app.modules.projects import service
+from app.modules.projects.access import ensure_open_for_budgeting, ensure_project_transition
 from app.modules.projects.models import Project, ProjectAssignment, ProjectStatus
 from app.modules.projects.service import BusinessRuleError, ProjectRepository
 from app.modules.users.models import User
@@ -274,6 +275,8 @@ def update_project(
     reject_nulls(changes, ["project_code", "name", "status", "site_country"])
     if changes.get("project_manager_user_id"):
         service.ensure_active_member(db, ctx, changes["project_manager_user_id"])
+    if changes.get("status"):
+        ensure_project_transition(project.status, changes["status"])
     start = changes.get("start_date", project.start_date)
     end = changes.get("end_date", project.end_date)
     if start and end and end < start:
@@ -374,6 +377,7 @@ def revise_project_budget(
     project_id: uuid.UUID, body: BudgetRevisionCreate, ctx: CanManageBudget, db: DbSession
 ) -> BudgetLineOut:
     project = ProjectRepository(db, ctx).get_accessible(project_id, for_update=True)
+    ensure_open_for_budgeting(project)
     line = service.revise_budget(
         db,
         ctx,

@@ -52,6 +52,7 @@ function checkPasswords(f: FormData, required: boolean): string | null {
 export function AcceptInvitePage() {
   const [token] = useState(tokenFromHash)
   const [error, setError] = useState<string | null>(null)
+  const [existing, setExisting] = useState(false)
   const apply = useApplySession()
   const accept = useMutation({
     mutationFn: (body: { token: string; password?: string; full_name?: string }) => api.post<Me>('/auth/accept-invite', body),
@@ -61,7 +62,8 @@ export function AcceptInvitePage() {
   function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     const f = new FormData(e.currentTarget)
-    const problem = checkPasswords(f, false)
+    // An existing account joins with its current password (checked by the server); a new one sets a password.
+    const problem = existing ? (String(f.get('password') ?? '') ? null : 'Enter the current password of your existing account.') : checkPasswords(f, false)
     setError(problem)
     if (problem) return
     const password = String(f.get('password') ?? '')
@@ -72,12 +74,28 @@ export function AcceptInvitePage() {
     <Shell title="Accept your invitation">
       {!token ? <p className="mt-3 text-sm">This link is incomplete. Ask your administrator for a new invitation.</p> : (
         <form className="mt-4 space-y-3" onSubmit={onSubmit} noValidate>
-          <p className="text-sm text-slate-600">New here? Choose a password. If you already have an account, leave the password empty to join with your existing one.</p>
-          <label className="block text-sm">
-            <span className="block font-medium text-slate-700">Your name (optional)</span>
-            <input name="full_name" autoComplete="name" className="mt-1 w-full rounded border border-slate-300 px-3 py-2" />
-          </label>
-          <PasswordFields error={error} />
+          <fieldset className="space-y-1 text-sm">
+            <legend className="font-medium text-slate-700">Do you already have an account with this email?</legend>
+            <label className="flex items-center gap-2"><input type="radio" name="account" checked={!existing} onChange={() => { setExisting(false); setError(null) }} /> No, I'm new here: choose a password</label>
+            <label className="flex items-center gap-2"><input type="radio" name="account" checked={existing} onChange={() => { setExisting(true); setError(null) }} /> Yes: enter its current password</label>
+          </fieldset>
+          {!existing && (
+            <label className="block text-sm">
+              <span className="block font-medium text-slate-700">Your name (optional)</span>
+              <input name="full_name" autoComplete="name" className="mt-1 w-full rounded border border-slate-300 px-3 py-2" />
+            </label>
+          )}
+          {existing ? (
+            <>
+              <label className="block text-sm">
+                <span className="block font-medium text-slate-700">Current password of your existing account</span>
+                <input name="password" type="password" autoComplete="current-password" className="mt-1 w-full rounded border border-slate-300 px-3 py-2" />
+              </label>
+              {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+            </>
+          ) : (
+            <PasswordFields error={error} />
+          )}
           {accept.isError && <ErrorState error={accept.error} />}
           <button type="submit" disabled={accept.isPending} className="w-full rounded bg-blue-700 px-4 py-2 font-medium text-white hover:bg-blue-800 disabled:opacity-60">Join organization</button>
         </form>

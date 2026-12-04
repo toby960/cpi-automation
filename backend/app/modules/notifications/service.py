@@ -151,6 +151,9 @@ def queue_email(
     related_entity_id: uuid.UUID | None,
 ) -> Communication:
     """Record an outbound email as queued and enqueue its sending (outbox pattern)."""
+    if any(c in subject or c in recipient for c in "\r\n\x00"):
+        # Header injection guard (INV-22): callers validate; this is defence in depth.
+        raise ValueError("Email subject and recipient must be a single line")
     comm = Communication(
         organization_id=organization_id,
         channel="email",

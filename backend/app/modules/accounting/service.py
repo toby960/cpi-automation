@@ -14,9 +14,10 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import uuid
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -26,7 +27,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.crud import check_version
 from app.core.csvutil import csv_safe
-from app.core.errors import AppError, ConflictError
+from app.core.errors import AppError, ConflictError, PermissionDeniedError
 from app.core.money import quantize_amount, to_json_safe
 from app.core.tenancy import OrgContext
 from app.modules.accounting.models import (
@@ -42,7 +43,7 @@ from app.modules.accounting.providers import (
     AccountingProvider,
     AccountingTransientError,
 )
-from app.modules.audit.models import ActorType
+from app.modules.audit.models import ActorType, AuditLog
 from app.modules.audit.service import record_audit
 from app.modules.cost_codes.models import CostCode
 from app.modules.invoices import service as invoices
@@ -50,10 +51,12 @@ from app.modules.invoices.models import Invoice, InvoiceLine, InvoiceStatus
 from app.modules.notifications import service as notifications
 from app.modules.projects.models import Project
 from app.modules.purchase_orders.models import PurchaseOrder, PurchaseOrderLine
+from app.modules.users.models import User
 from app.modules.vendors.models import Vendor, VendorStatus
 from app.workers import queue
 from app.workers.models import Job, JobStatus
 
+logger = logging.getLogger("app.accounting")
 EXPORT_JOB = "accounting.export"
 KIND = "accounting"
 ZERO = Decimal("0")
@@ -68,6 +71,21 @@ class ExportRuleError(AppError):
 class MappingIncompleteError(AppError):
     status_code = 422
     code = "accounting_mapping_incomplete"
+
+
+class MappingChangedError(AppError):
+    status_code = 422
+    code = "accounting_mapping_changed"
+
+
+class DuplicateReferenceError(AppError):
+    status_code = 409
+    code = "external_reference_in_use"
+
+
+# A sync event still "sending"/"pending" with no queued or running job for this long is
+# treated as stuck: it may be retried (reconciling first) or abandoned (ACC-04).
+STUCK_AFTER = timedelta(minutes=30)
 
 
 def now() -> datetime:
@@ -131,14 +149,46 @@ def set_provider(db: Session, ctx: OrgContext, provider: str) -> IntegrationConn
 # --- Mapping and canonical payload ------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class MappingChange:
+    """A change to the vendor accounting ID or a used cost code's GL account after the
+    invoice was approved (TRIAGE decision 5 / ACC-01)."""
+
+    kind: str  # "vendor" | "cost_code"
+    code: str
+    changed_by: uuid.UUID | None
+    changed_by_name: str | None
+    changed_at: datetime
+    before: Any
+    after: Any
+
+    def describe(self) -> str:
+        what = (
+            f"Vendor {self.code} accounting ID"
+            if self.kind == "vendor"
+            else f"Cost code {self.code} GL account"
+        )
+        who = self.changed_by_name or "the system"
+        return (
+            f"{what} changed after approval ({self.before or 'none'} -> {self.after or 'none'}, "
+            f"by {who}). A different user must re-confirm the mapping by preparing the export "
+            "again with confirm_mapping_changes."
+        )
+
+
 @dataclass
 class Preview:
     payload: dict[str, Any]
     issues: list[str] = field(default_factory=list)
+    mapping_changes: list[MappingChange] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return not self.issues
+        return not self.issues and not self.mapping_changes
+
+    @property
+    def all_issues(self) -> list[str]:
+        return self.issues + [c.describe() for c in self.mapping_changes]
 
 
 def gl_account(code: CostCode | None) -> str | None:
@@ -240,7 +290,91 @@ def build_preview(db: Session, inv: Invoice) -> Preview:
     )
     if inv.invoice_date is None:
         issues.append("The invoice date is missing.")
-    return Preview(payload, issues)
+    changes = mapping_changes_since_approval(db, inv, vendor, list(codes.values()))
+    return Preview(payload, issues, changes)
+
+
+def _last_audit_at(db: Session, inv: Invoice, actions: tuple[str, ...]) -> datetime | None:
+    return db.scalar(
+        select(func.max(AuditLog.created_at)).where(
+            AuditLog.organization_id == inv.organization_id,
+            AuditLog.entity_type == "invoice",
+            AuditLog.entity_id == inv.id,
+            AuditLog.action.in_(actions),
+        )
+    )
+
+
+def mapping_changes_since_approval(
+    db: Session, inv: Invoice, vendor: Vendor | None, codes: list[CostCode]
+) -> list[MappingChange]:
+    """Accounting-mapping changes made after the invoice's approval (or after the last
+    re-confirmation), from the audit trail. The first assignment of a missing mapping
+    (none -> value) is not a change: preparing an unmapped invoice is the normal flow and the
+    preparer sees the mapping in the preview."""
+    if inv.status not in (InvoiceStatus.APPROVED, InvoiceStatus.READY_FOR_EXPORT):
+        return []
+    approved_at = _last_audit_at(db, inv, ("invoice.approved",))
+    if approved_at is None:
+        return []
+    confirmed_at = _last_audit_at(db, inv, ("invoice.mapping_change_confirmed",))
+    since = max(approved_at, confirmed_at) if confirmed_at else approved_at
+    targets: list[tuple[str, uuid.UUID, str, str]] = []
+    if vendor is not None:
+        targets.append(("vendor", vendor.id, vendor.vendor_code, "external_accounting_id"))
+    targets += [("cost_code", c.id, c.code, GL_KEY) for c in codes]
+    if not targets:
+        return []
+    rows = db.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.organization_id == inv.organization_id,
+            AuditLog.created_at > since,
+            AuditLog.entity_id.in_([t[1] for t in targets]),
+            AuditLog.entity_type.in_(["vendor", "cost_code"]),
+        )
+        .order_by(AuditLog.created_at)
+    ).all()
+    by_id = {t[1]: t for t in targets}
+    found: list[MappingChange] = []
+    for row in rows:
+        if row.entity_id is None or row.entity_id not in by_id:
+            continue
+        kind, _id, code, key = by_id[row.entity_id]
+        before, after = _mapping_values(row, key)
+        if before is _MISSING or before == after or not before:
+            continue  # unrelated field, no change, or first assignment
+        found.append(MappingChange(kind, code, row.actor_id, None, row.created_at, before, after))
+    if found:
+        names: dict[uuid.UUID, str] = {
+            uid: name
+            for uid, name in db.execute(
+                select(User.id, User.full_name).where(
+                    User.id.in_({c.changed_by for c in found if c.changed_by})
+                )
+            ).all()
+        }
+        found = [
+            replace(c, changed_by_name=names.get(c.changed_by) if c.changed_by else None)
+            for c in found
+        ]
+    return found
+
+
+_MISSING = object()
+
+
+def _mapping_values(row: AuditLog, key: str) -> tuple[Any, Any]:
+    """(before, after) of the mapping value in an audit row, or (_MISSING, _) if the row does
+    not touch it. Covers the accounting mapping endpoints and generic vendor/cost-code edits."""
+    before, after = row.before_json or {}, row.after_json or {}
+    if key in after or key in before:
+        return before.get(key), after.get(key)
+    if key == GL_KEY and ("external_mapping_json" in after or "external_mapping_json" in before):
+        b = (before.get("external_mapping_json") or {}).get(GL_KEY)
+        a = (after.get("external_mapping_json") or {}).get(GL_KEY)
+        return b, a
+    return _MISSING, None
 
 
 def _line_payload(ln: InvoiceLine, code: CostCode | None, account: str | None) -> dict[str, Any]:
@@ -287,15 +421,41 @@ def _job_key(event: IntegrationSyncEvent) -> str:
 # --- Prepare / export / manual confirm --------------------------------------------------------
 
 
-def prepare(db: Session, ctx: OrgContext, inv: Invoice, version: int) -> Preview:
+def prepare(
+    db: Session,
+    ctx: OrgContext,
+    inv: Invoice,
+    version: int,
+    *,
+    confirm_mapping_changes: bool = False,
+) -> Preview:
+    """approved -> ready_for_export. If the accounting mapping changed after approval, a
+    user other than whoever changed it must re-confirm (``confirm_mapping_changes``); this is
+    also the way to re-confirm an invoice that is already ready for export (ACC-01)."""
     check_version(inv.version, version)
-    if inv.status is not InvoiceStatus.APPROVED:
+    preview = build_preview(db, inv)
+    reconfirm_ready = (
+        inv.status is InvoiceStatus.READY_FOR_EXPORT
+        and confirm_mapping_changes
+        and bool(preview.mapping_changes)
+    )
+    if inv.status is InvoiceStatus.READY_FOR_EXPORT and preview.mapping_changes:
+        if not confirm_mapping_changes:
+            _confirm_mapping_changes(db, ctx, inv, preview, False)  # raises with the issues
+    elif inv.status is not InvoiceStatus.APPROVED:
         raise ExportRuleError(
             f"Only approved invoices can be prepared for export (this one is {inv.status.value})"
         )
-    preview = build_preview(db, inv)
-    if not preview.ok:
-        raise MappingIncompleteError("Fix these before export", details={"issues": preview.issues})
+    if preview.issues:
+        raise MappingIncompleteError(
+            "Fix these before export", details={"issues": preview.all_issues}
+        )
+    if preview.mapping_changes:
+        _confirm_mapping_changes(db, ctx, inv, preview, confirm_mapping_changes)
+        preview = build_preview(db, inv)
+    if reconfirm_ready:
+        inv.version += 1
+        return preview
     inv.status = InvoiceStatus.READY_FOR_EXPORT
     inv.version += 1
     record_audit(
@@ -308,6 +468,56 @@ def prepare(db: Session, ctx: OrgContext, inv: Invoice, version: int) -> Preview
         after={"status": inv.status, "total_amount": inv.total_amount},
     )
     return preview
+
+
+def _confirm_mapping_changes(
+    db: Session, ctx: OrgContext, inv: Invoice, preview: Preview, confirmed: bool
+) -> None:
+    changes = preview.mapping_changes
+    if not confirmed:
+        raise MappingChangedError(
+            "The accounting mapping changed after this invoice was approved",
+            details={"issues": preview.all_issues},
+        )
+    if any(c.changed_by == ctx.user_id for c in changes):
+        raise PermissionDeniedError(
+            "You changed the accounting mapping for this invoice; a different user must "
+            "re-confirm it (separation of duties)"
+        )
+    record_audit(
+        db,
+        ctx=ctx,
+        action="invoice.mapping_change_confirmed",
+        entity_type="invoice",
+        entity_id=inv.id,
+        after={
+            "confirmed_by": ctx.user_id,
+            "changes": [
+                {
+                    "kind": c.kind,
+                    "code": c.code,
+                    "before": c.before,
+                    "after": c.after,
+                    "changed_by": c.changed_by,
+                    "changed_at": c.changed_at,
+                }
+                for c in changes
+            ],
+        },
+    )
+    db.flush()
+
+
+def _require_exportable(preview: Preview) -> None:
+    if preview.issues:
+        raise MappingIncompleteError(
+            "Fix these before export", details={"issues": preview.all_issues}
+        )
+    if preview.mapping_changes:
+        raise MappingChangedError(
+            "The accounting mapping changed after this invoice was approved",
+            details={"issues": preview.all_issues},
+        )
 
 
 def request_export(db: Session, ctx: OrgContext, inv: Invoice) -> IntegrationSyncEvent:
@@ -328,8 +538,7 @@ def request_export(db: Session, ctx: OrgContext, inv: Invoice) -> IntegrationSyn
     if event is not None and job_active(db, event):
         return event  # already queued or running: idempotent no-op
     preview = build_preview(db, inv)  # revalidate: mappings may have changed since prepare
-    if not preview.ok:
-        raise MappingIncompleteError("Fix these before export", details={"issues": preview.issues})
+    _require_exportable(preview)
     if event is None:
         event = IntegrationSyncEvent(
             organization_id=inv.organization_id,
@@ -352,7 +561,9 @@ def request_export(db: Session, ctx: OrgContext, inv: Invoice) -> IntegrationSyn
         # Retry after a failure or an unresolved timeout. Keep the key and the attempt
         # count so the worker reconciles with the provider before creating anything.
         event.job_round += 1
-        if event.status is SyncStatus.FAILED:
+        if event.status in (SyncStatus.FAILED, SyncStatus.SENDING):
+            # FAILED: permanent error or abandoned. SENDING with no live job: the attempt
+            # crashed mid-flight. attempt_count > 0 makes the worker reconcile first.
             event.status = SyncStatus.PENDING
         event.request_payload_json = preview.payload
         event.requested_by_user_id = ctx.user_id
@@ -400,6 +611,8 @@ def manual_confirm(
     if event is not None and event.status is SyncStatus.CONFIRMED:
         raise ExportRuleError("This invoice is already exported")
     preview = build_preview(db, inv)
+    _require_exportable(preview)  # same checks as an automatic export (ACC-03)
+    reference_in_use(db, inv, external_reference)
     if event is None:
         event = IntegrationSyncEvent(
             organization_id=inv.organization_id,
@@ -417,6 +630,67 @@ def manual_confirm(
         db.add(event)
     event.attempt_count += 1
     _confirm(db, event, inv, external_reference, reconciled=False, ctx=ctx, manual=True)
+    return event
+
+
+def reference_in_use(db: Session, inv: Invoice, external_reference: str) -> None:
+    """One accounting reference belongs to one bill (ACC-03)."""
+    ref = external_reference.strip()
+    other = db.scalar(
+        select(Invoice.invoice_number).where(
+            Invoice.organization_id == inv.organization_id,
+            Invoice.id != inv.id,
+            func.lower(Invoice.external_accounting_id) == ref.lower(),
+        )
+    ) or db.scalar(
+        select(IntegrationSyncEvent.entity_id).where(
+            IntegrationSyncEvent.organization_id == inv.organization_id,
+            IntegrationSyncEvent.entity_id != inv.id,
+            func.lower(IntegrationSyncEvent.external_id) == ref.lower(),
+        )
+    )
+    if other:
+        raise DuplicateReferenceError(
+            f"The accounting reference '{ref}' is already recorded for another invoice"
+            + (f" ({other})" if isinstance(other, str) else "")
+            + "; check the reference in the accounting system"
+        )
+
+
+def is_stuck(db: Session, event: IntegrationSyncEvent, at: datetime | None = None) -> bool:
+    """Pending/sending with no live job for ``STUCK_AFTER`` (ACC-04)."""
+    if event.status not in (SyncStatus.PENDING, SyncStatus.SENDING) or job_active(db, event):
+        return False
+    return (at or now()) - event.updated_at >= STUCK_AFTER
+
+
+def abandon(db: Session, ctx: OrgContext, inv: Invoice, reason: str) -> IntegrationSyncEvent:
+    """Mark an unresolved export as failed so it can be retried, switched to CSV or
+    confirmed by hand (ACC-04). Never deletes the event or its idempotency key: a later
+    automatic retry still asks the provider for an existing bill before creating one."""
+    event = latest_event(db, inv)
+    if event is None or event.status in (SyncStatus.CONFIRMED, SyncStatus.FAILED):
+        raise ExportRuleError("There is no unresolved export to abandon for this invoice")
+    if job_active(db, event):
+        raise ExportRuleError("The export is queued or running; wait for it to finish")
+    if event.status is not SyncStatus.UNKNOWN and not is_stuck(db, event):
+        raise ExportRuleError(
+            "The export is still in progress; it can be abandoned after "
+            f"{int(STUCK_AFTER.total_seconds() // 60)} minutes without activity"
+        )
+    before = event.status
+    event.status = SyncStatus.FAILED
+    event.last_error_safe = f"Abandoned by a user: {reason}"[:500]
+    record_audit(
+        db,
+        ctx=ctx,
+        action="accounting.export_abandoned",
+        entity_type="invoice",
+        entity_id=inv.id,
+        before={"status": before, "attempts": event.attempt_count},
+        after={"status": event.status, "sync_event_id": event.id},
+        reason=reason,
+    )
     return event
 
 
@@ -464,6 +738,11 @@ def run_export(
     except AccountingPermanentError as exc:
         _record_failure(session_scope, organization_id, sync_event_id, exc, transient=False)
         return AttemptOutcome(SyncStatus.FAILED, None, exc.safe_message, False)
+    except Exception:  # unexpected provider/adapter crash: outcome unknown, reconcile (ACC-04)
+        logger.exception("accounting_export_crashed", extra={"sync_event_id": str(sync_event_id)})
+        unknown = AccountingTransientError("Unexpected error while contacting the provider")
+        _record_failure(session_scope, organization_id, sync_event_id, unknown, transient=True)
+        return AttemptOutcome(SyncStatus.UNKNOWN, None, unknown.safe_message, True)
 
     with session_scope() as db:
         event = _lock_event(db, organization_id, sync_event_id)
@@ -581,7 +860,11 @@ def _confirm(
 
 # --- CSV ----------------------------------------------------------------------------------------
 
+# One row per bill line. Bill-level amounts (tax, shipping, discount, bill_total) appear only
+# on the bill's first line (``line_number`` == first, ``bill_header`` == "Y") and are blank on
+# its other lines, so summing a column never double counts (ACC-02). docs/INTEGRATIONS.md.
 CSV_COLUMNS = [
+    "bill_header",
     "bill_number",
     "vendor_ref",
     "vendor_name",
@@ -627,14 +910,16 @@ def build_csv(db: Session, ctx: OrgContext) -> tuple[str, list[uuid.UUID], list[
     for inv in ready_invoices(db, ctx):
         preview = build_preview(db, inv)
         if not preview.ok:
-            skipped.append(f"{inv.invoice_number}: {preview.issues[0]}")
+            skipped.append(f"{inv.invoice_number}: {preview.all_issues[0]}")
             continue
         p = preview.payload
-        for line in p["lines"]:
+        for index, line in enumerate(p["lines"]):
+            first = index == 0
             writer.writerow(
                 [
                     csv_safe(v)
                     for v in (
+                        "Y" if first else "N",
                         p["bill_number"],
                         p["vendor_ref"],
                         p["vendor_name"],
@@ -648,10 +933,10 @@ def build_csv(db: Session, ctx: OrgContext) -> tuple[str, list[uuid.UUID], list[
                         line["cost_code"],
                         line["gl_account"],
                         line["amount"],
-                        p["tax_amount"],
-                        p["shipping_amount"],
-                        p["discount_amount"],
-                        p["total_amount"],
+                        p["tax_amount"] if first else "",
+                        p["shipping_amount"] if first else "",
+                        p["discount_amount"] if first else "",
+                        p["total_amount"] if first else "",
                         p["idempotency_key"],
                     )
                 ]

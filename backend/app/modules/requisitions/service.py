@@ -29,8 +29,12 @@ from app.modules.organizations.models import (
     Organization,
     OrganizationMembership,
 )
-from app.modules.projects.access import can_access_project, ensure_project_access
-from app.modules.projects.models import Project, ProjectStatus
+from app.modules.projects.access import (
+    can_access_project,
+    ensure_open_for_purchasing,
+    ensure_project_access,
+)
+from app.modules.projects.models import Project
 from app.modules.requisitions import rules
 from app.modules.requisitions.models import Requisition, RequisitionLine, RequisitionStatus
 
@@ -118,8 +122,7 @@ def _project(db: Session, ctx: OrgContext, project_id: uuid.UUID) -> Project:
     ).one_or_none()
     if project is None or not can_access_project(ctx, project.id):
         raise NotFoundError("Project not found")
-    if project.status in (ProjectStatus.COMPLETED, ProjectStatus.ARCHIVED):
-        raise RequisitionIncompleteError(f"Project is {project.status.value}")
+    ensure_open_for_purchasing(project)
     return project
 
 
@@ -226,7 +229,10 @@ def update(
     check_version(req.version, version)
     _ensure_owner_or_reviewer(ctx, req)
     if req.status not in rules.EDITABLE:
-        raise rules.RequisitionTransitionError(f"A {req.status.value} requisition cannot be edited")
+        raise rules.RequisitionTransitionError(
+            f"{rules.article(req.status.value)} {req.status.value.replace('_', ' ')} "
+            "requisition cannot be edited"
+        )
     if changes.get("project_id"):
         _project(db, ctx, changes["project_id"])
     for k, v in changes.items():

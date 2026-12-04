@@ -2,11 +2,19 @@
 
 Safeguards:
 * Nobody changes their own role or status (ask another administrator).
-* Only an owner can grant, change or remove the owner role, or reset an owner's password.
-* The last active owner cannot be demoted or disabled.
+* Only an owner can grant, change or remove a role with approval authority (owner, finance
+  controller, procurement manager, project manager) or manage a member who holds one; admins
+  manage admin, AP specialist, site supervisor and auditor (D-67, QA SEC-03).
+* Every role grant notifies the organization's other owners in-app.
+* The last active owner cannot be demoted or disabled; concurrent changes are serialized by
+  locking the organization's owner memberships (QA SEC-07).
 * Disabling a member revokes their sessions in that organization.
 * Invite and reset links are single-use, expire, and are stored only as SHA-256 hashes. The
-  plain link is returned once to the issuing admin (no real email provider in this build).
+  plain link is returned once to the issuer (no real email provider in this build).
+* An invitation for an email that already has an account is accepted only with that account's
+  current password (QA SEC-01). Password reset links are issued only by owners and only for
+  people whose sole active membership is this organization, because the credential is global
+  (D-68, QA SEC-02).
 """
 
 from __future__ import annotations
@@ -22,14 +30,15 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.errors import AppError, ConflictError, NotFoundError, PermissionDeniedError
-from app.core.permissions import Role
+from app.core.permissions import APPROVAL_AUTHORITY_ROLES, Role
 from app.core.tenancy import OrgContext
 from app.modules.approvals import service as approvals
-from app.modules.audit.models import ActorType
 from app.modules.audit.service import record_audit
+from app.modules.auth import service as auth_service
 from app.modules.auth.models import AccountToken, UserSession
-from app.modules.auth.rate_limit import login_throttle
+from app.modules.auth.rate_limit import SlidingWindowLimiter, login_throttle
 from app.modules.auth.security import hash_password, hash_token, new_token, verify_password
+from app.modules.notifications import service as notifications
 from app.modules.organizations.models import (
     MembershipStatus,
     Organization,
@@ -37,6 +46,10 @@ from app.modules.organizations.models import (
     OrganizationStatus,
 )
 from app.modules.users.models import User, UserStatus
+
+# Current-password checks on a signed-in session (a stolen session must not be able to guess
+# the password at full speed; QA SEC-13).
+password_change_limiter = SlidingWindowLimiter("password_change", 5, 15 * 60)
 
 INVITE_TTL = timedelta(days=7)
 RESET_TTL = timedelta(hours=24)
@@ -64,6 +77,8 @@ def check_password(password: str, email: str) -> None:
         raise MemberRuleError("Passwords must be at most 256 characters")
     if password.strip().lower() == email.strip().lower():
         raise MemberRuleError("The password must not be the email address")
+    if len(set(password.lower())) < 4:
+        raise MemberRuleError("The password needs more variety (at least 4 different characters)")
 
 
 @dataclass(frozen=True)
@@ -138,11 +153,79 @@ def _active_owners(db: Session, organization_id: uuid.UUID) -> int:
     )
 
 
+def _require_owner_for(ctx: OrgContext, *roles: Role | None) -> None:
+    """Owner-only for the owner role and for every role with approval authority."""
+    if ctx.role is Role.OWNER:
+        return
+    if Role.OWNER in roles:
+        raise PermissionDeniedError("Only an owner can grant, change or remove the owner role")
+    if any(r in APPROVAL_AUTHORITY_ROLES for r in roles):
+        raise PermissionDeniedError(
+            "Only an owner can grant or manage roles with approval authority "
+            "(finance controller, procurement manager, project manager)"
+        )
+
+
+def _lock_owner_memberships(db: Session, organization_id: uuid.UUID) -> None:
+    """Serialize changes that could remove an owner (QA SEC-07). Always locked first and in
+    id order, so two concurrent member changes cannot deadlock."""
+    db.scalars(
+        select(OrganizationMembership.id)
+        .where(
+            OrganizationMembership.organization_id == organization_id,
+            OrganizationMembership.role == Role.OWNER,
+        )
+        .order_by(OrganizationMembership.id)
+        .with_for_update()
+    ).all()
+
+
+def _require_actor_still_active(db: Session, ctx: OrgContext) -> None:
+    status = db.scalar(
+        select(OrganizationMembership.status)
+        .where(OrganizationMembership.id == ctx.membership_id)
+        .execution_options(populate_existing=True)
+    )
+    if status is not MembershipStatus.ACTIVE:
+        raise PermissionDeniedError("Your membership in this organization is no longer active")
+
+
+def _notify_owners_of_grant(
+    db: Session, ctx: OrgContext, user: User, role: Role, *, invited: bool
+) -> None:
+    owners = db.scalars(
+        select(OrganizationMembership.user_id).where(
+            OrganizationMembership.organization_id == ctx.organization_id,
+            OrganizationMembership.role == Role.OWNER,
+            OrganizationMembership.status == MembershipStatus.ACTIVE,
+            OrganizationMembership.user_id != ctx.user_id,
+        )
+    ).all()
+    if not owners:
+        return
+    actor = db.get(User, ctx.user_id)
+    actor_name = actor.full_name if actor else "Someone"
+    verb = "invited" if invited else "changed the role of"
+    notifications.notify(
+        db,
+        organization_id=ctx.organization_id,
+        user_ids=owners,
+        kind="member_role_granted",
+        title=f"Role granted: {user.full_name} is now {role.value.replace('_', ' ')}",
+        body=f"{actor_name} {verb} {user.full_name} ({user.email}) as "
+        f"{role.value.replace('_', ' ')}. If you did not expect this, review the member list.",
+        dedupe_key=f"role-grant:{uuid.uuid4().hex}",
+        entity_type="user",
+        entity_id=user.id,
+        link="/settings/members",
+        email=False,
+    )
+
+
 def invite(
     db: Session, ctx: OrgContext, *, email: str, full_name: str, role: Role
 ) -> tuple[OrganizationMembership, IssuedLink]:
-    if role is Role.OWNER and ctx.role is not Role.OWNER:
-        raise PermissionDeniedError("Only an owner can invite another owner")
+    _require_owner_for(ctx, role)
     email = email.strip().lower()
     user = db.scalars(select(User).where(User.email == email)).one_or_none()  # citext
     if user is None:
@@ -181,6 +264,7 @@ def invite(
         entity_id=user.id,
         after={"role": role, "membership_id": membership.id, "expires_at": link.expires_at},
     )
+    _notify_owners_of_grant(db, ctx, user, role, invited=True)
     return membership, link
 
 
@@ -188,8 +272,7 @@ def reissue_invite(db: Session, ctx: OrgContext, membership_id: uuid.UUID) -> Is
     m = _membership(db, ctx, membership_id)
     if m.status is not MembershipStatus.INVITED:
         raise ConflictError("Only pending invitations can get a new link")
-    if m.role is Role.OWNER and ctx.role is not Role.OWNER:
-        raise PermissionDeniedError("Only an owner can manage another owner")
+    _require_owner_for(ctx, m.role)
     link = _issue(
         db,
         purpose="invite",
@@ -219,12 +302,12 @@ def update_member(
     status: MembershipStatus | None,
     reason: str | None,
 ) -> OrganizationMembership:
+    _lock_owner_memberships(db, ctx.organization_id)
     m = _membership(db, ctx, membership_id)
     if m.user_id == ctx.user_id:
         raise MemberRuleError("You cannot change your own role or status")
-    touches_owner = m.role is Role.OWNER or role is Role.OWNER
-    if touches_owner and ctx.role is not Role.OWNER:
-        raise PermissionDeniedError("Only an owner can grant, change or remove the owner role")
+    _require_owner_for(ctx, m.role, role)
+    _require_actor_still_active(db, ctx)
     if status is MembershipStatus.INVITED:
         raise MemberRuleError("Use a new invitation link instead")
     if m.status is MembershipStatus.INVITED and status is MembershipStatus.ACTIVE:
@@ -270,17 +353,32 @@ def update_member(
             after={**after, "membership_id": m.id},
             reason=reason,
         )
+    if role is not None and before["role"] is not role:
+        _notify_owners_of_grant(db, ctx, db.get_one(User, m.user_id), role, invited=False)
     return m
 
 
 def password_reset_link(db: Session, ctx: OrgContext, membership_id: uuid.UUID) -> IssuedLink:
+    # The credential is global to the person, not to this organization (D-68).
+    if ctx.role is not Role.OWNER:
+        raise PermissionDeniedError("Only an owner can issue password reset links")
     m = _membership(db, ctx, membership_id)
     if m.user_id == ctx.user_id:
         raise MemberRuleError("Change your own password from your account page")
     if m.status is not MembershipStatus.ACTIVE:
         raise MemberRuleError("Only active members can be sent a password reset link")
-    if m.role is Role.OWNER and ctx.role is not Role.OWNER:
-        raise PermissionDeniedError("Only an owner can reset an owner's password")
+    elsewhere = db.scalar(
+        select(func.count(OrganizationMembership.id)).where(
+            OrganizationMembership.user_id == m.user_id,
+            OrganizationMembership.organization_id != ctx.organization_id,
+            OrganizationMembership.status == MembershipStatus.ACTIVE,
+        )
+    )
+    if elsewhere:
+        raise MemberRuleError(
+            "This account belongs to other organizations too, so its password cannot be reset "
+            "from here. The person must change it themselves from their account page."
+        )
     link = _issue(
         db,
         purpose="password_reset",
@@ -331,10 +429,19 @@ def accept_invite(
             raise MemberRuleError("Choose a password to finish setting up your account")
         check_password(password, user.email)
         user.password_hash = hash_password(password)
-    elif password and not verify_password(user.password_hash, password):
-        # Existing account: the link proves the email; a password is not required, but a
-        # wrong one is never silently accepted or overwritten.
-        raise MemberRuleError("That is not the password of your existing account")
+    else:
+        # Existing account: the link alone must never sign anyone in as that person, so the
+        # account's current password is required (QA SEC-01). Attempts share the sign-in
+        # throttle for that email, so the link cannot be used to guess the password.
+        if not password:
+            raise MemberRuleError(
+                "This email address already has an account. Enter that account's current "
+                "password to join the organization."
+            )
+        login_throttle.check(user.email, None)
+        if not verify_password(user.password_hash, password):
+            login_throttle.record_failure(user.email, None)
+            raise MemberRuleError("That is not the password of your existing account")
     if full_name and full_name.strip():
         user.full_name = full_name.strip()
     user.status = UserStatus.ACTIVE
@@ -358,33 +465,22 @@ def reset_password(db: Session, token: str, password: str) -> User:
     user.password_hash = hash_password(password)
     _revoke_all_sessions(db, user.id)
     login_throttle.reset(user.email)
-    record_audit(
-        db,
-        action="auth.password_reset",
-        entity_type="user",
-        entity_id=user.id,
-        organization_id=row.organization_id,
-        actor_id=user.id,
-    )
+    auth_service.record_account_event(db, user, "auth.password_reset")
     return user
 
 
 def change_password(
     db: Session, user: User, current_session_id: uuid.UUID, current: str, new: str
 ) -> None:
+    password_change_limiter.hit(str(user.id), "Too many password change attempts. Try again later.")
     if not verify_password(user.password_hash, current):
         raise MemberRuleError("The current password is not correct")
     check_password(new, user.email)
+    if verify_password(user.password_hash, new):
+        raise MemberRuleError("The new password must be different from the current one")
     user.password_hash = hash_password(new)
     _revoke_all_sessions(db, user.id, keep=current_session_id)
-    record_audit(
-        db,
-        action="auth.password_changed",
-        entity_type="user",
-        entity_id=user.id,
-        actor_id=user.id,
-        actor_type=ActorType.USER,
-    )
+    auth_service.record_account_event(db, user, "auth.password_changed")
 
 
 def _revoke_all_sessions(db: Session, user_id: uuid.UUID, keep: uuid.UUID | None = None) -> None:
@@ -398,9 +494,16 @@ def _revoke_all_sessions(db: Session, user_id: uuid.UUID, keep: uuid.UUID | None
     db.execute(stmt)
 
 
-def valid_timezone(tz: str) -> str:
-    if tz not in available_timezones():
-        raise MemberRuleError(f"Unknown timezone '{tz}'")
+class InvalidTimezoneError(AppError):
+    status_code = 422
+    code = "invalid_timezone"
+
+
+def valid_timezone(tz: str | None) -> str:
+    if not tz or tz not in available_timezones():
+        raise InvalidTimezoneError(
+            f"Unknown timezone '{tz or ''}': use an IANA name such as America/Chicago"
+        )
     ZoneInfo(tz)
     return tz
 
@@ -408,6 +511,19 @@ def valid_timezone(tz: str) -> str:
 def create_organization(
     db: Session, user: User, *, name: str, legal_name: str | None, timezone: str, currency: str
 ) -> Organization:
+    # Lock the user row so parallel requests cannot all pass the cap check (QA SEC-11).
+    db.scalars(select(User.id).where(User.id == user.id).with_for_update()).one()
+    owned = db.scalar(
+        select(func.count(OrganizationMembership.id)).where(
+            OrganizationMembership.user_id == user.id,
+            OrganizationMembership.role == Role.OWNER,
+        )
+    )
+    limit = get_settings().max_owned_organizations
+    if (owned or 0) >= limit:
+        raise MemberRuleError(
+            f"You already own {limit} organizations, the most this installation allows"
+        )
     org = Organization(
         name=name.strip(),
         legal_name=(legal_name or "").strip() or None,

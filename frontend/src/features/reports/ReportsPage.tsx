@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import { Card, Empty, ErrorState, Loading, PageHeader, StatusBadge } from '../../components/ui'
+import { Card, Empty, ErrorState, Loading, PageHeader, StatusBadge, TableScroll } from '../../components/ui'
 import { api } from '../../lib/api/client'
 import type { AgingReport, FulfillmentRow, PerformanceReport, SpendReport, VendorPerformanceRow } from '../../lib/api/types'
 import { useMe } from '../../lib/auth/session'
@@ -33,12 +33,29 @@ export function ReportsPage() {
         title="Reports"
         subtitle={<>Every figure is a live query of this organization’s records{me?.active_organization?.is_demo ? ' (fictional demo data)' : ''}.{scoped ? ' You see the projects assigned to you.' : ''}</>}
       />
-      <div role="tablist" aria-label="Reports" className="flex flex-wrap gap-1 border-b border-slate-200">
+      <div
+        role="tablist"
+        aria-label="Reports"
+        className="flex flex-wrap gap-1 border-b border-slate-200"
+        onKeyDown={(e) => {
+          // Arrow keys move between tabs (roving tabindex, WAI-ARIA tabs pattern; UI-19).
+          const i = tabs.findIndex((t) => t.id === active.id)
+          const next = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : null
+          if (next === null) return
+          e.preventDefault()
+          const t = tabs[(next + tabs.length) % tabs.length]!
+          setParams({ tab: t.id }, { replace: true })
+          requestAnimationFrame(() => document.getElementById(`report-tab-${t.id}`)?.focus())
+        }}
+      >
         {tabs.map((t) => (
           <button
             key={t.id}
+            id={`report-tab-${t.id}`}
             role="tab"
             type="button"
+            tabIndex={t.id === active.id ? 0 : -1}
+            aria-controls="report-panel"
             aria-selected={t.id === active.id}
             className={`-mb-px rounded-t border px-3 py-1.5 text-sm ${t.id === active.id ? 'border-slate-200 border-b-white bg-white font-medium' : 'border-transparent text-slate-600 hover:text-slate-900'}`}
             onClick={() => setParams({ tab: t.id }, { replace: true })}
@@ -47,7 +64,7 @@ export function ReportsPage() {
           </button>
         ))}
       </div>
-      <div role="tabpanel" aria-label={active.label}>
+      <div role="tabpanel" id="report-panel" aria-labelledby={`report-tab-${active.id}`} tabIndex={0}>
         {active.id === 'aging' && <AgingTab />}
         {active.id === 'spend' && <SpendTab />}
         {active.id === 'fulfillment' && <FulfillmentTab />}
@@ -67,17 +84,17 @@ function Query<T>({ path, children }: { path: string; children: (data: T) => Rea
 }
 
 function Th({ children }: { children: ReactNode }) {
-  return <th scope="col" className="px-3 py-2 font-medium">{children}</th>
+  return <th scope="col" className="px-3 py-2 font-medium whitespace-nowrap">{children}</th>
 }
 
 function Table({ head, children }: { head: string[]; children: ReactNode }) {
   return (
-    <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+    <TableScroll label={`${head[0] ?? 'Report'} table`} className="rounded-lg border border-slate-200 bg-white">
       <table className="min-w-full text-left text-sm">
         <thead className="bg-slate-50 text-slate-600"><tr>{head.map((h) => <Th key={h}>{h}</Th>)}</tr></thead>
         <tbody>{children}</tbody>
       </table>
-    </div>
+    </TableScroll>
   )
 }
 
@@ -189,7 +206,7 @@ function FulfillmentTab() {
       </div>
       <Query<FulfillmentRow[]> path={path}>
         {(rows) => rows.length === 0 ? <Empty>No purchase orders.</Empty> : (
-          <Table head={['PO', 'Status', 'Vendor', 'Project', 'Expected', 'Received', 'Remaining qty', 'Ordered', 'Received value', 'Invoiced', 'Deliveries']}>
+          <Table head={['PO', 'Status', 'Vendor', 'Project', 'Expected', 'Received (by value)', 'Remaining qty', 'Ordered', 'Received value', 'Invoiced (approved)', 'Deliveries']}>
             {rows.map((r) => (
               <tr key={r.purchase_order_id} className="border-t border-slate-100">
                 <td className={td}><Link to={`/purchase-orders/${r.purchase_order_id}`} className="text-blue-800 underline">{r.po_number}</Link></td>
@@ -198,7 +215,7 @@ function FulfillmentTab() {
                 <td className={td}>{r.project_code}</td>
                 <td className={td}>{formatDate(r.expected_delivery_date)}{r.overdue && <strong className="ml-1 text-red-800" data-testid="overdue">▲ Overdue</strong>}</td>
                 <td className={num}>{r.percent_received === null ? '—' : `${r.percent_received}%`}</td>
-                <td className={num}>{qty(r.quantity_remaining)}</td>
+                <td className={num}>{r.quantity_remaining === null ? <span className="text-xs text-slate-600">mixed units</span> : `${qty(r.quantity_remaining)}${r.unit_of_measure ? ` ${r.unit_of_measure}` : ''}`}</td>
                 <td className={num}>{formatMoney(r.ordered_amount)}</td>
                 <td className={num}>{formatMoney(r.received_value)}</td>
                 <td className={num}>{formatMoney(r.invoiced_amount)}</td>

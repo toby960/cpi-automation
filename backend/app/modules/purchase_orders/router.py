@@ -14,6 +14,7 @@ from app.core.pagination import Page, PageParams, apply_sort, page_params, pagin
 from app.core.permissions import Permission
 from app.core.tenancy import OrgContext
 from app.modules.approvals import service as approvals
+from app.modules.approvals.dependencies import require_audited_decision
 from app.modules.approvals.models import ApprovalEntity
 from app.modules.auth.dependencies import require
 from app.modules.projects.models import Project
@@ -42,7 +43,15 @@ router = APIRouter(prefix="/purchase-orders", tags=["purchase-orders"])
 DbSession = Annotated[Session, Depends(get_db)]
 CanRead = Annotated[OrgContext, Depends(require(Permission.PURCHASE_ORDERS_READ))]
 CanManage = Annotated[OrgContext, Depends(require(Permission.PURCHASE_ORDERS_MANAGE))]
-CanApprove = Annotated[OrgContext, Depends(require(Permission.PURCHASE_ORDERS_APPROVE))]
+# Refused attempts by roles without approval authority are audited (scenario 7, APR-04).
+CanApprove = Annotated[
+    OrgContext,
+    Depends(
+        require_audited_decision(
+            Permission.PURCHASE_ORDERS_APPROVE, ApprovalEntity.PURCHASE_ORDER, "po_id"
+        )
+    ),
+]
 IdemKey = Annotated[str | None, Depends(idempotency_key_header)]
 
 
@@ -102,7 +111,7 @@ def detail(db: Session, ctx: OrgContext, po: PurchaseOrder) -> PODetailOut:
         .where(PurchaseOrderVersion.purchase_order_id == po.id)
         .order_by(PurchaseOrderVersion.revision.desc())
     )
-    return PODetailOut(
+    out = PODetailOut(
         **_summary(po, projects, vendors),
         delivery_address=po.delivery_address,
         payment_terms=po.payment_terms,
@@ -175,6 +184,29 @@ def detail(db: Session, ctx: OrgContext, po: PurchaseOrder) -> PODetailOut:
         versions=[POVersionOut.model_validate(v) for v in versions],
         can_receive=rules.can_receive(po.status, po.sent_revision),
     )
+    return redact_prices(ctx, out)
+
+
+def sees_prices(ctx: OrgContext) -> bool:
+    """Site supervisors (no invoices:read) see quantities only, never prices or amounts
+    (TRIAGE decision 6, SEC-06)."""
+    return ctx.can(Permission.INVOICES_READ)
+
+
+def redact_prices[T: POSummaryOut](ctx: OrgContext, out: T) -> T:
+    if sees_prices(ctx):
+        return out
+    out.total_amount = None
+    if isinstance(out, PODetailOut):
+        out.subtotal = out.tax_amount = out.shipping_amount = None
+        for ln in out.lines:
+            ln.unit_price = ln.line_total = None
+        for a in out.approvals:
+            a.amount_at_decision = None
+        for v in out.versions:
+            v.snapshot_json = {}
+        out.approval_state.policy = None
+    return out
 
 
 @router.get("", response_model=Page[POSummaryOut])
@@ -218,7 +250,7 @@ def list_purchase_orders(
     items, total = paginate(db, stmt, params)
     projects, vendors = _refs(db, items) if items else ({}, {})
     return Page(
-        items=[POSummaryOut(**_summary(po, projects, vendors)) for po in items],
+        items=[redact_prices(ctx, POSummaryOut(**_summary(po, projects, vendors))) for po in items],
         total=total,
         limit=params.limit,
         offset=params.offset,

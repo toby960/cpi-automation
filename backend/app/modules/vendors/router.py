@@ -1,19 +1,21 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import StringConstraints
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.crud import apply_changes, check_version, escape_like, flush_or_conflict
 from app.core.database import get_db
+from app.core.errors import PermissionDeniedError
 from app.core.money import CurrencyField
 from app.core.pagination import Page, PageParams, apply_sort, page_params, paginate
-from app.core.permissions import Permission
+from app.core.permissions import Permission, Role
 from app.core.schemas import (
     Code,
     LongText,
@@ -25,8 +27,13 @@ from app.core.schemas import (
     reject_nulls,
 )
 from app.core.tenancy import OrgContext, TenantRepository
+from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_audit
 from app.modules.auth.dependencies import require
+from app.modules.invoices.models import Invoice
+from app.modules.notifications import service as notifications
+from app.modules.organizations.models import MembershipStatus, OrganizationMembership
+from app.modules.purchase_orders.models import PurchaseOrder
 from app.modules.vendors.models import Vendor, VendorStatus
 
 router = APIRouter(prefix="/vendors", tags=["vendors"])
@@ -117,6 +124,49 @@ def _snapshot(v: Vendor) -> dict[str, Any]:
     return {f: getattr(v, f) for f in _AUDITED}
 
 
+# Payment-instruction and accounting-mapping fields (TRIAGE decision 7, SEC-05,
+# CLAUDE.md §5.7/§9.4): only owners and finance controllers may set or change them;
+# every change is audited with before/after and announced to the other owners/finance.
+PAYMENT_DETAIL_FIELDS = ("remit_to_address", "external_accounting_id")
+PAYMENT_DETAIL_ROLES = frozenset({Role.OWNER, Role.FINANCE_CONTROLLER})
+
+
+def _ensure_may_change_payment_details(ctx: OrgContext, fields: set[str]) -> None:
+    touched = sorted(fields & set(PAYMENT_DETAIL_FIELDS))
+    if touched and ctx.role not in PAYMENT_DETAIL_ROLES:
+        raise PermissionDeniedError(
+            f"Only an owner or finance controller can set {', '.join(touched)}"
+        )
+
+
+def _announce_payment_detail_change(
+    db: Session, ctx: OrgContext, vendor: Vendor, changed: list[str]
+) -> None:
+    recipients = db.scalars(
+        select(OrganizationMembership.user_id).where(
+            OrganizationMembership.organization_id == ctx.organization_id,
+            OrganizationMembership.status == MembershipStatus.ACTIVE,
+            OrganizationMembership.role.in_(PAYMENT_DETAIL_ROLES),
+            OrganizationMembership.user_id != ctx.user_id,
+        )
+    )
+    notifications.notify(
+        db,
+        organization_id=ctx.organization_id,
+        user_ids=list(recipients),
+        kind="vendor_payment_details_changed",
+        title=f"Payment details changed for vendor {vendor.display_name}",
+        body=(
+            f"{', '.join(changed)} changed. Verify the change independently with the vendor "
+            "(using contact details already on file) before approving payments."
+        ),
+        dedupe_key=f"vendor-payment:{vendor.id}:{vendor.version}",
+        entity_type="vendor",
+        entity_id=vendor.id,
+        link=f"/vendors/{vendor.id}",
+    )
+
+
 @router.get("", response_model=Page[VendorOut])
 def list_vendors(
     ctx: CanRead,
@@ -162,6 +212,9 @@ def list_vendors(
 
 @router.post("", response_model=VendorOut, status_code=status.HTTP_201_CREATED)
 def create_vendor(body: VendorCreate, ctx: CanManage, db: DbSession) -> VendorOut:
+    _ensure_may_change_payment_details(
+        ctx, {f for f in PAYMENT_DETAIL_FIELDS if getattr(body, f) is not None}
+    )
     vendor = VendorRepository(db, ctx).add(Vendor(**body.model_dump()))
     flush_or_conflict(db, f"Vendor code '{body.vendor_code}' already exists")
     record_audit(
@@ -199,19 +252,130 @@ def update_vendor(
             "approved_vendor",
         ],
     )
+    _ensure_may_change_payment_details(
+        ctx,
+        {f for f in PAYMENT_DETAIL_FIELDS if f in changes and changes[f] != getattr(vendor, f)},
+    )
     before, after = apply_changes(vendor, changes)
     if after:
         flush_or_conflict(db, f"Vendor code '{vendor.vendor_code}' already exists")
-        action = "vendor.status_changed" if "status" in after else "vendor.updated"
-        record_audit(
-            db,
-            ctx=ctx,
-            action=action,
-            entity_type="vendor",
-            entity_id=vendor.id,
-            before=before,
-            after=after,
-        )
+        payment = [f for f in PAYMENT_DETAIL_FIELDS if f in after]
+        other = [f for f in after if f not in PAYMENT_DETAIL_FIELDS]
+        if other:
+            action = "vendor.status_changed" if "status" in after else "vendor.updated"
+            record_audit(
+                db,
+                ctx=ctx,
+                action=action,
+                entity_type="vendor",
+                entity_id=vendor.id,
+                before={f: before[f] for f in other},
+                after={f: after[f] for f in other},
+            )
+        if payment:
+            record_audit(
+                db,
+                ctx=ctx,
+                action="vendor.payment_details_changed",
+                entity_type="vendor",
+                entity_id=vendor.id,
+                before={f: before[f] for f in payment},
+                after={f: after[f] for f in payment},
+            )
+            _announce_payment_detail_change(db, ctx, vendor, payment)
     db.commit()
     db.refresh(vendor)
     return VendorOut.model_validate(vendor)
+
+
+class ActivityPO(ResponseModel):
+    id: uuid.UUID
+    po_number: str
+    status: str
+    order_date: date
+    total_amount: Decimal | None
+
+
+class ActivityInvoice(ResponseModel):
+    id: uuid.UUID
+    invoice_number: str
+    status: str
+    invoice_date: date | None
+    total_amount: Decimal | None
+
+
+class ActivityEvent(ResponseModel):
+    action: str
+    actor_id: uuid.UUID | None
+    created_at: datetime
+
+
+class VendorActivityOut(ResponseModel):
+    vendor_id: uuid.UUID
+    purchase_orders: list[ActivityPO]
+    invoices: list[ActivityInvoice] | None  # None: caller cannot read invoices
+    events: list[ActivityEvent]
+
+
+@router.get("/{vendor_id}/activity", response_model=VendorActivityOut)
+def vendor_activity(
+    vendor_id: uuid.UUID,
+    ctx: CanRead,
+    db: DbSession,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> VendorActivityOut:
+    """Recent purchase orders, invoices and audited vendor changes (CLAUDE.md §7)."""
+    vendor = VendorRepository(db, ctx).get(vendor_id)
+    po_stmt = select(PurchaseOrder).where(
+        PurchaseOrder.organization_id == ctx.organization_id,
+        PurchaseOrder.vendor_id == vendor.id,
+    )
+    if ctx.is_project_scoped:
+        po_stmt = po_stmt.where(PurchaseOrder.project_id.in_(ctx.project_ids))
+    pos = db.scalars(po_stmt.order_by(PurchaseOrder.created_at.desc()).limit(limit))
+    invoices = None
+    if ctx.can(Permission.INVOICES_READ):
+        inv_stmt = select(Invoice).where(
+            Invoice.organization_id == ctx.organization_id, Invoice.vendor_id == vendor.id
+        )
+        if ctx.is_project_scoped:
+            inv_stmt = inv_stmt.where(Invoice.project_id.in_(ctx.project_ids))
+        invoices = [
+            ActivityInvoice(
+                id=i.id,
+                invoice_number=i.invoice_number,
+                status=i.status.value,
+                invoice_date=i.invoice_date,
+                total_amount=i.total_amount,
+            )
+            for i in db.scalars(inv_stmt.order_by(Invoice.created_at.desc()).limit(limit))
+        ]
+    events = db.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.organization_id == ctx.organization_id,
+            AuditLog.entity_type == "vendor",
+            AuditLog.entity_id == vendor.id,
+        )
+        .order_by(AuditLog.created_at.desc())
+        .limit(limit)
+    )
+    prices = ctx.can(Permission.INVOICES_READ)
+    return VendorActivityOut(
+        vendor_id=vendor.id,
+        purchase_orders=[
+            ActivityPO(
+                id=p.id,
+                po_number=p.po_number,
+                status=p.status.value,
+                order_date=p.order_date,
+                total_amount=p.total_amount if prices else None,
+            )
+            for p in pos
+        ],
+        invoices=invoices,
+        events=[
+            ActivityEvent(action=e.action, actor_id=e.actor_id, created_at=e.created_at)
+            for e in events
+        ],
+    )

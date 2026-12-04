@@ -89,6 +89,17 @@ def for_entity(
     )
 
 
+def accepted_fingerprints(
+    db: Session, organization_id: uuid.UUID, entity_type: str, entity_id: uuid.UUID
+) -> set[str]:
+    """Fingerprints an authorized person accepted (they no longer block)."""
+    return {
+        e.fingerprint
+        for e in for_entity(db, organization_id, entity_type, entity_id)
+        if e.status is ExceptionStatus.RESOLVED and e.resolution_code in ACCEPTING_CODES
+    }
+
+
 def sync_findings(
     db: Session,
     *,
@@ -200,7 +211,9 @@ def assign(db: Session, ctx: OrgContext, exc: WorkException, user_id: uuid.UUID 
             raise ConflictError("That person's role cannot work exceptions")
     before = {"assigned_to_user_id": exc.assigned_to_user_id, "status": exc.status}
     exc.assigned_to_user_id = user_id
-    exc.status = ExceptionStatus.ASSIGNED if user_id else ExceptionStatus.OPEN
+    # Waiting on the supplier is independent of who owns the follow-up (INV-14).
+    if exc.status is not ExceptionStatus.WAITING_EXTERNAL:
+        exc.status = ExceptionStatus.ASSIGNED if user_id else ExceptionStatus.OPEN
     record_audit(
         db,
         ctx=ctx,
@@ -298,6 +311,50 @@ class SupplierDraft:
     body: str
 
 
+# Problems the supplier can help with, and what we ask them (INV-22). Anything else is
+# internal (a cancelled/closed PO, an inactive vendor record, an overdue approval) and
+# is not offered as a supplier message.
+_SUPPLIER_ASKS = {
+    "quantity_variance": "Please confirm the quantity delivered, or send a corrected invoice "
+    "for the quantity we have received so far.",
+    "missing_delivery": "We have no confirmed delivery for the items billed. Please send the "
+    "signed delivery ticket or proof of delivery, or tell us when the goods will arrive.",
+    "price_variance": "Please confirm the agreed unit price, or send a corrected invoice at "
+    "the purchase order price.",
+    "missing_po": "Please tell us which purchase order this invoice relates to.",
+    "po_not_found": "Please confirm the purchase order number shown on the invoice.",
+    "duplicate_invoice": "Please confirm whether this duplicates an invoice already sent.",
+    "unknown_vendor": "Please confirm your company's legal name and remit-to details.",
+    "vendor_mismatch": "Please confirm the purchase order number this invoice belongs to.",
+    "total_mismatch": "Please check the invoice totals and send a corrected invoice if needed.",
+    "line_arithmetic": "Please check the line amounts and send a corrected invoice if needed.",
+    "uom_mismatch": "Please confirm the unit of measure billed, or send a corrected invoice in "
+    "the unit on our purchase order.",
+    "currency_mismatch": "Please send the invoice in the currency of our purchase order.",
+    "unmatched_line": "Please tell us which purchase order item this line relates to.",
+}
+# Supplier-facing wording: internal remarks in the finding text are not sent.
+_SUPPLIER_FINDINGS = {
+    "missing_po": "The invoice does not show a purchase order number.",
+    "po_not_found": "The purchase order number on the invoice does not match our records.",
+    "unknown_vendor": "We could not match the company on this invoice to our supplier records.",
+    "vendor_mismatch": "The purchase order referenced on this invoice was not issued to your "
+    "company.",
+}
+
+
+def supplier_contact_allowed(exc: WorkException) -> bool:
+    return exc.entity_type == "invoice" and exc.exception_type in _SUPPLIER_ASKS
+
+
+def ensure_supplier_contact_allowed(exc: WorkException) -> None:
+    if not supplier_contact_allowed(exc):
+        raise ExceptionRuleError(
+            "This is an internal problem the supplier cannot fix; resolve it with the team "
+            "(for example procurement or the site) instead"
+        )
+
+
 def supplier_draft(db: Session, exc: WorkException) -> SupplierDraft:
     """Rule-based template (no AI): what we found, the evidence, and what we need."""
     from app.modules.invoices.models import Invoice
@@ -334,31 +391,24 @@ def supplier_draft(db: Session, exc: WorkException) -> SupplierDraft:
     )
     org = db.get_one(Organization, exc.organization_id)
     ref = f"invoice {inv.invoice_number}" if inv else "your recent document"
-    po_ref = f" (our PO {po.po_number})" if po else ""
-    asks = {
-        "quantity_variance": "Please confirm the quantity delivered, or send a corrected invoice "
-        "for the quantity we have received so far.",
-        "price_variance": "Please confirm the agreed unit price, or send a corrected invoice at "
-        "the purchase order price.",
-        "missing_po": "Please tell us which purchase order this invoice relates to.",
-        "po_not_found": "Please confirm the purchase order number shown on the invoice.",
-        "duplicate_invoice": "Please confirm whether this duplicates an invoice already sent.",
-        "unknown_vendor": "Please confirm your company's legal name and remit-to details.",
-    }
-    ask = asks.get(
+    # Never quote another vendor's PO number to this supplier.
+    po_ref = f" (our PO {po.po_number})" if po and exc.exception_type != "vendor_mismatch" else ""
+    ask = _SUPPLIER_ASKS.get(
         exc.exception_type,
         "Please review the details below and reply with a correction or confirmation.",
     )
+    finding = _SUPPLIER_FINDINGS.get(exc.exception_type, exc.description)
     body = (
         f"Hello{' ' + vendor.contact_name if vendor and vendor.contact_name else ''},\n\n"
         f"We are reviewing {ref}{po_ref} and found the following:\n\n"
-        f"  {exc.title}\n  {exc.description}\n\n"
+        f"  {exc.title}\n  {finding}\n\n"
         f"{ask}\n\n"
         f"Thank you,\nAccounts Payable, {org.name}"
     )
+    subject = " ".join(f"Question about {ref}{po_ref}".split())  # single line
     return SupplierDraft(
         recipient=vendor.contact_email if vendor else None,
-        subject=f"Question about {ref}{po_ref}"[:300],
+        subject=subject[:300],
         body=body,
     )
 

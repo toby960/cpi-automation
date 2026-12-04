@@ -66,6 +66,10 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 
   if (!response.ok) {
     const envelope = (data ?? {}) as ErrorEnvelope
+    if (method === 'GET' && response.status === 422 && isPathError(envelope.error?.details)) {
+      // A malformed id in the URL (stale bookmark, typo) is a "not found" for the user.
+      throw new ApiError(404, 'not_found', 'Not found. The link may be incorrect or out of date.', envelope.error?.request_id ?? requestId)
+    }
     throw new ApiError(
       response.status,
       envelope.error?.code ?? 'http_error',
@@ -75,6 +79,10 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
     )
   }
   return data as T
+}
+
+function isPathError(details: unknown): boolean {
+  return Array.isArray(details) && details.some((d) => Array.isArray((d as { loc?: unknown[] })?.loc) && (d as { loc: unknown[] }).loc[0] === 'path')
 }
 
 function safeJson(text: string): unknown {

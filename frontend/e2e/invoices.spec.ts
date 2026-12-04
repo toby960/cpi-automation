@@ -70,7 +70,7 @@ test('AP assigns the quantity exception and asks the supplier for a corrected in
   await expect(card).toContainText('assigned to Alex AP')
   await card.getByRole('button', { name: 'Request clarification from supplier' }).click()
   await expect(card.getByLabel('Subject')).toHaveValue(/INV-ABC-1048/)
-  await expect(card.getByLabel('Message')).toHaveValue(/corrected invoice/)
+  await expect(card.getByRole('textbox', { name: /^Message/ })).toHaveValue(/corrected invoice/)
   await card.getByRole('button', { name: 'Send to supplier' }).click()
   await expect(card.getByRole('list', { name: 'Messages to supplier' })).toContainText('Question about invoice INV-ABC-1048')
   await expect(card).toContainText('Waiting external')

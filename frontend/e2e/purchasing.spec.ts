@@ -23,8 +23,6 @@ test('seeded demo PO shows 75 of 100 beams accepted and 25 remaining', async ({ 
 })
 
 test('create, approve, send and partially receive a purchase order', async ({ page }) => {
-  page.on('dialog', (d) => d.accept())
-
   // Procurement drafts and submits a $500 PO (one approval from PM/procurement/owner tier).
   await signIn(page, 'priya.procurement@abc-construction.example')
   await page.getByRole('link', { name: 'Purchase orders' }).click()
@@ -42,6 +40,7 @@ test('create, approve, send and partially receive a purchase order', async ({ pa
   const poNumber = (await heading.textContent()) ?? ''
   const poUrl = page.url()
   await page.getByRole('button', { name: 'Submit for approval' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('po-status')).toHaveText('Pending approval')
   await expect(page.getByRole('button', { name: 'Approve' })).toHaveCount(0) // creator cannot approve
 
@@ -49,12 +48,15 @@ test('create, approve, send and partially receive a purchase order', async ({ pa
   await signIn(page, 'morgan.pm@abc-construction.example')
   await page.goto(poUrl)
   await page.getByRole('button', { name: 'Approve' }).click()
+  await expect(page.getByRole('alertdialog')).toContainText('$500.00')
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('po-status')).toHaveText('Approved')
 
   // Procurement marks it sent.
   await signIn(page, 'priya.procurement@abc-construction.example')
   await page.goto(poUrl)
   await page.getByRole('button', { name: 'Mark as sent' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('po-status')).toHaveText('Sent')
 
   // Site supervisor receives 4 of 10 on a phone-sized screen.

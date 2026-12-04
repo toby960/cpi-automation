@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatDate, formatMoney, humanize } from './format'
+import { formatDate, formatMoney, formatUnitPrice, humanize, prettyText } from './format'
 
 describe('formatMoney', () => {
   it.each([
@@ -28,4 +28,21 @@ describe('formatDate', () => {
 
 it('humanize', () => {
   expect(humanize('on_hold')).toBe('On hold')
+})
+
+describe('prettyText', () => {
+  it('formats amounts and trims 4-decimal quantities in server sentences', () => {
+    expect(prettyText('Approval needed: Invoice for USD 9000.00')).toBe('Approval needed: Invoice for $9,000.00')
+    expect(prettyText('Billed 100.0000 ea but accepted 75.5000 ea')).toBe('Billed 100 ea but accepted 75.5 ea')
+    expect(prettyText('Unit price 126.00 vs 120.00 (5%)')).toBe('Unit price 126.00 vs 120.00 (5%)')
+  })
+})
+
+describe('formatUnitPrice', () => {
+  it('keeps meaningful sub-cent digits and at least two decimals', () => {
+    expect(formatUnitPrice('0.3350')).toBe('$0.335')
+    expect(formatUnitPrice('120.0000')).toBe('$120.00')
+    expect(formatUnitPrice('1250.5')).toBe('$1,250.50')
+    expect(formatUnitPrice(null)).toBe('—')
+  })
 })

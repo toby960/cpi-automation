@@ -7,9 +7,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query, Response, status
 from pydantic import Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from app.core.crud import escape_like
 from app.core.database import get_db
 from app.core.idempotency import idempotency_key_header, run_idempotent
 from app.core.money import UnitDecimalField
@@ -189,10 +190,26 @@ def list_deliveries(
     params: Annotated[PageParams, Depends(page_params)],
     purchase_order_id: uuid.UUID | None = None,
     delivery_status: Annotated[DeliveryStatus | None, Query(alias="status")] = None,
+    q: Annotated[str | None, Query(max_length=60)] = None,
 ) -> Page[DeliveryOut]:
     stmt = select(DeliveryRecord).where(DeliveryRecord.organization_id == ctx.organization_id)
     if ctx.is_project_scoped:
         stmt = stmt.where(DeliveryRecord.project_id.in_(ctx.project_ids))
+    if q:
+        # Delivery number, carrier reference or PO number.
+        term = f"%{escape_like(q)}%"
+        stmt = stmt.where(
+            or_(
+                DeliveryRecord.delivery_number.ilike(term),
+                DeliveryRecord.carrier_reference.ilike(term),
+                DeliveryRecord.purchase_order_id.in_(
+                    select(PurchaseOrder.id).where(
+                        PurchaseOrder.organization_id == ctx.organization_id,
+                        PurchaseOrder.po_number.ilike(term),
+                    )
+                ),
+            )
+        )
     if purchase_order_id:
         stmt = stmt.where(DeliveryRecord.purchase_order_id == purchase_order_id)
     if delivery_status:

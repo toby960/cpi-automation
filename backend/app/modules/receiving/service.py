@@ -16,6 +16,7 @@ from app.core.sequences import next_number
 from app.core.tenancy import OrgContext
 from app.modules.audit.service import record_audit
 from app.modules.documents import service as documents
+from app.modules.documents.models import DocumentType
 from app.modules.organizations.models import Organization
 from app.modules.projects.access import ensure_project_access
 from app.modules.purchase_orders import rules as po_rules
@@ -27,6 +28,16 @@ from app.modules.receiving.rules import (
     check_over_receipt,
     validate_outcome,
 )
+
+RECEIPT_BACKDATE_DAYS = 7
+
+# Evidence a delivery can cite: tickets, receipts and photos ("other").
+EVIDENCE_TYPES = frozenset({DocumentType.DELIVERY_TICKET, DocumentType.RECEIPT, DocumentType.OTHER})
+
+
+def same_unit(a: str, b: str) -> bool:
+    """Units compare case- and space-insensitively ("EA" == "ea"); no conversion (A-04)."""
+    return a.strip().lower() == b.strip().lower()
 
 
 class OverReceiptError(AppError):
@@ -100,6 +111,13 @@ def record_delivery(
     when = received_at or datetime.now(UTC)
     if when > datetime.now(UTC) + timedelta(hours=1):
         raise ReceivingRuleError("Received time cannot be in the future")
+    # Goods cannot arrive long before the order existed (PROC-19). A short grace period
+    # covers urgent deliveries whose PO paperwork followed (and timezones).
+    if when.date() < po.order_date - timedelta(days=RECEIPT_BACKDATE_DAYS):
+        raise ReceivingRuleError(
+            f"Received date {when.date()} is more than {RECEIPT_BACKDATE_DAYS} days before the "
+            f"purchase order date {po.order_date}"
+        )
 
     po_lines = {ln.id: ln for ln in po_service.lines_of(db, po)}
     receipts = po_service.receipts_for(db, po, list(po_lines.values()))
@@ -123,7 +141,7 @@ def record_delivery(
                 li.quantity_rejected,
             )
         )
-        if li.unit_of_measure and li.unit_of_measure != po_line.unit_of_measure:
+        if li.unit_of_measure and not same_unit(li.unit_of_measure, po_line.unit_of_measure):
             # Unit conversion is out of MVP scope (A-04): mismatches need a person.
             raise ReceivingRuleError(
                 f"Line {po_line.line_number}: unit '{li.unit_of_measure}' differs from the "
@@ -144,7 +162,14 @@ def record_delivery(
             raise PermissionDeniedError("You are not authorized to accept more than was ordered")
 
     if source_document_id is not None:
-        doc = documents.get_visible(db, ctx, source_document_id)
+        doc = documents.get_visible(db, ctx, source_document_id, for_update=True)
+        if doc.document_type not in EVIDENCE_TYPES:
+            raise ReceivingRuleError(
+                f"A {doc.document_type.value.replace('_', ' ')} document cannot be attached as "
+                "delivery evidence; upload the delivery ticket or a photo"
+            )
+        if doc.related_entity_type == "delivery_record" and doc.related_entity_id is not None:
+            raise ConflictError("This document is already attached to another delivery")
         doc.related_entity_type = "delivery_record"
 
     delivery = DeliveryRecord(
@@ -223,7 +248,11 @@ def record_delivery(
 
 def reverse(db: Session, ctx: OrgContext, delivery: DeliveryRecord, reason: str) -> None:
     if delivery.status not in (DeliveryStatus.CONFIRMED, DeliveryStatus.DISPUTED):
-        raise ConflictError(f"A {delivery.status.value} delivery cannot be reversed")
+        raise ConflictError(
+            "This delivery is already reversed"
+            if delivery.status is DeliveryStatus.REVERSED
+            else f"A {delivery.status.value} delivery cannot be reversed"
+        )
     po = po_service.load_po(db, ctx, delivery.purchase_order_id, for_update=True)
     previous = delivery.status
     delivery.status = DeliveryStatus.REVERSED
@@ -241,11 +270,20 @@ def reverse(db: Session, ctx: OrgContext, delivery: DeliveryRecord, reason: str)
         after={"status": delivery.status, "po_status": po.status},
         reason=reason,
     )
+    # INV-03 (F3): accepted quantities changed; re-check open invoices on the PO.
+    from app.modules.invoices import service as invoices  # local: avoids an import cycle
+
+    db.flush()
+    invoices.after_receipt_changed(db, ctx, delivery.purchase_order_id, reason)
 
 
 def dispute(db: Session, ctx: OrgContext, delivery: DeliveryRecord, reason: str) -> None:
     if delivery.status is not DeliveryStatus.CONFIRMED:
-        raise ConflictError(f"A {delivery.status.value} delivery cannot be disputed")
+        raise ConflictError(
+            "This delivery is already disputed"
+            if delivery.status is DeliveryStatus.DISPUTED
+            else f"A {delivery.status.value} delivery cannot be disputed"
+        )
     delivery.status = DeliveryStatus.DISPUTED
     delivery.status_reason = reason
     record_audit(
@@ -257,3 +295,8 @@ def dispute(db: Session, ctx: OrgContext, delivery: DeliveryRecord, reason: str)
         after={"status": delivery.status},
         reason=reason,
     )
+    # INV-03 (F3): accepted quantities changed; re-check open invoices on the PO.
+    from app.modules.invoices import service as invoices  # local: avoids an import cycle
+
+    db.flush()
+    invoices.after_receipt_changed(db, ctx, delivery.purchase_order_id, reason)

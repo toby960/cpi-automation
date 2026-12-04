@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useState } from 'react'
 
-import { Button, Card, ErrorState, Loading, PageHeader } from '../../components/ui'
+import { Button, Card, ErrorState, Loading, PageHeader, TableScroll } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
+import { useToast } from '../../components/toastContext'
 import { api } from '../../lib/api/client'
 import { ROLE_LABELS, type Member, type Page, type Role } from '../../lib/api/types'
 import { useMe, usePermission } from '../../lib/auth/session'
@@ -15,6 +17,8 @@ interface IssuedLink {
 }
 
 const ROLES = Object.keys(ROLE_LABELS) as Role[]
+/** Roles that carry approval authority: only an owner may grant or change them (TRIAGE decision 1). */
+const APPROVAL_ROLES: Role[] = ['owner', 'finance_controller', 'procurement_manager', 'project_manager']
 
 /** One-time link display: shown once, never stored by the browser. */
 function LinkNotice({ issued, label, onClose }: { issued: IssuedLink; label: string; onClose: () => void }) {
@@ -34,6 +38,8 @@ function LinkNotice({ issued, label, onClose }: { issued: IssuedLink; label: str
 
 export function MembersPage() {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const { data: me } = useMe()
   const canManage = usePermission('members:manage')
   const isOwner = me?.active_organization?.role === 'owner'
@@ -51,8 +57,11 @@ export function MembersPage() {
     },
   })
   const update = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) => api.patch<Member>(`/organizations/current/members/${id}`, body),
-    onSuccess: () => refresh(),
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown>; message: string }) => api.patch<Member>(`/organizations/current/members/${id}`, body),
+    onSuccess: (_m, v) => {
+      toast(v.message)
+      return refresh()
+    },
   })
   const linkFor = useMutation({
     mutationFn: ({ id, kind }: { id: string; kind: 'invite-link' | 'password-reset'; name: string }) =>
@@ -67,7 +76,7 @@ export function MembersPage() {
     e.currentTarget.reset()
   }
 
-  const roleOptions = ROLES.filter((r) => r !== 'owner' || isOwner)
+  const roleOptions = ROLES.filter((r) => isOwner || !APPROVAL_ROLES.includes(r))
   return (
     <section className="space-y-4">
       <PageHeader title="Members" subtitle="People in this organization and their roles. Changes are audited." />
@@ -91,7 +100,7 @@ export function MembersPage() {
       {query.isError && <ErrorState error={query.error} onRetry={() => query.refetch()} />}
       {(update.isError || linkFor.isError) && <ErrorState error={update.error ?? linkFor.error} />}
       {query.data && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+        <TableScroll label="Members table" className="rounded-lg border border-slate-200 bg-white">
           <table className="min-w-full text-left text-sm">
             <thead className="bg-slate-50 text-slate-600">
               <tr>{['Name', 'Email', 'Role', 'Status', ...(canManage ? ['Actions'] : [])].map((h) => <th key={h} scope="col" className="px-4 py-2 font-medium">{h}</th>)}</tr>
@@ -99,7 +108,7 @@ export function MembersPage() {
             <tbody>
               {query.data.items.map((m) => {
                 const self = m.user_id === me?.user.id
-                const locked = self || (m.role === 'owner' && !isOwner)
+                const locked = self || (APPROVAL_ROLES.includes(m.role) && !isOwner)
                 return (
                   <tr key={m.membership_id} className="border-t border-slate-100" data-testid={`member-${m.email}`}>
                     <td className="px-4 py-2">{m.full_name}{self && <span className="text-xs text-slate-500"> (you)</span>}</td>
@@ -111,9 +120,18 @@ export function MembersPage() {
                           className="rounded border border-slate-300 px-1 py-0.5"
                           value={m.role}
                           disabled={update.isPending}
-                          onChange={(e) => window.confirm(`Change ${m.full_name}'s role to ${ROLE_LABELS[e.target.value as Role]}? Their open sessions will end.`) && update.mutate({ id: m.membership_id, body: { role: e.target.value } })}
+                          onChange={async (e) => {
+                            // The select is controlled by the saved role, so it only changes after the server confirms.
+                            const role = e.target.value as Role
+                            const ok = await confirm({
+                              title: `Change ${m.full_name}'s role to ${ROLE_LABELS[role]}?`,
+                              body: `From ${ROLE_LABELS[m.role]} to ${ROLE_LABELS[role]}. Their open sessions end and the change is audited.`,
+                              confirmLabel: `Make ${ROLE_LABELS[role]}`,
+                            })
+                            if (ok) update.mutate({ id: m.membership_id, body: { role }, message: `${m.full_name} is now ${ROLE_LABELS[role]}.` })
+                          }}
                         >
-                          {roleOptions.concat(m.role === 'owner' && !roleOptions.includes('owner') ? ['owner'] : []).map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
+                          {roleOptions.concat(roleOptions.includes(m.role) ? [] : [m.role]).map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}
                         </select>
                       ) : ROLE_LABELS[m.role]}
                     </td>
@@ -122,9 +140,12 @@ export function MembersPage() {
                       <td className="px-4 py-2">
                         {locked ? <span className="text-xs text-slate-500">{self ? 'Ask another administrator' : 'Owner only'}</span> : (
                           <span className="flex flex-wrap gap-2">
-                            {m.status === 'active' && <Button variant="secondary" disabled={update.isPending} onClick={() => window.confirm(`Disable ${m.full_name}? They are signed out at once.`) && update.mutate({ id: m.membership_id, body: { status: 'disabled' } })}>Disable</Button>}
-                            {m.status === 'disabled' && <Button variant="secondary" disabled={update.isPending} onClick={() => update.mutate({ id: m.membership_id, body: { status: 'active' } })}>Re-enable</Button>}
-                            {m.status === 'active' && <Button variant="secondary" disabled={linkFor.isPending} onClick={() => linkFor.mutate({ id: m.membership_id, kind: 'password-reset', name: m.full_name })}>Password reset link</Button>}
+                            {m.status === 'active' && <Button variant="secondary" disabled={update.isPending} onClick={async () => {
+                              if (await confirm({ title: `Disable ${m.full_name}?`, body: 'They are signed out at once and cannot sign in to this organization until re-enabled.', confirmLabel: `Disable ${m.full_name}`, destructive: true }))
+                                update.mutate({ id: m.membership_id, body: { status: 'disabled' }, message: `${m.full_name} disabled.` })
+                            }}>Disable</Button>}
+                            {m.status === 'disabled' && <Button variant="secondary" disabled={update.isPending} onClick={() => update.mutate({ id: m.membership_id, body: { status: 'active' }, message: `${m.full_name} re-enabled.` })}>Re-enable</Button>}
+                            {m.status === 'active' && isOwner && <Button variant="secondary" disabled={linkFor.isPending} onClick={() => linkFor.mutate({ id: m.membership_id, kind: 'password-reset', name: m.full_name })}>Password reset link</Button>}
                             {m.status === 'invited' && <Button variant="secondary" disabled={linkFor.isPending} onClick={() => linkFor.mutate({ id: m.membership_id, kind: 'invite-link', name: m.full_name })}>New invitation link</Button>}
                           </span>
                         )}
@@ -135,7 +156,7 @@ export function MembersPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </TableScroll>
       )}
     </section>
   )

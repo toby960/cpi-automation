@@ -35,7 +35,8 @@ from app.modules.documents.models import Document, DocumentExtraction
 from app.modules.exceptions.models import OPEN_STATUSES, WorkException
 from app.modules.invoices.models import Invoice, InvoiceLine, InvoiceStatus
 from app.modules.organizations.models import Organization
-from app.modules.projects.models import Project, ProjectBudget
+from app.modules.projects import service as project_service
+from app.modules.projects.models import Project
 from app.modules.purchase_orders import service as po_service
 from app.modules.purchase_orders.models import POStatus, PurchaseOrder, PurchaseOrderLine
 from app.modules.receiving.models import COUNTED_STATUSES, DeliveryLine, DeliveryRecord
@@ -81,9 +82,16 @@ def _in_scope(ctx: OrgContext, column: Any) -> ColumnElement[bool]:
     return column.in_(ctx.project_ids) if ctx.is_project_scoped else true()
 
 
-def _today(db: Session, ctx: OrgContext) -> date:
+def _zone(db: Session, ctx: OrgContext) -> ZoneInfo:
     org = db.get_one(Organization, ctx.organization_id)
-    return datetime.now(ZoneInfo(org.timezone or "UTC")).date()
+    try:
+        return ZoneInfo(org.timezone or "UTC")
+    except (ValueError, KeyError):
+        return ZoneInfo("UTC")
+
+
+def _today(db: Session, ctx: OrgContext) -> date:
+    return datetime.now(_zone(db, ctx)).date()
 
 
 def _month_start_utc(db: Session, ctx: OrgContext) -> datetime:
@@ -227,19 +235,10 @@ def project_spend(
             )
         return rows[key]
 
-    # Budgets: latest version effective today per (project, cost code). History is untouched.
+    # Budgets: the revision in force today per (project, cost code), the same rule as the
+    # project budget page (latest effective date, then version; PROC-06). History is untouched.
     today = _today(db, ctx)
-    latest: dict[tuple[uuid.UUID, uuid.UUID], ProjectBudget] = {}
-    for b in db.scalars(
-        select(ProjectBudget).where(
-            ProjectBudget.organization_id == org,
-            ProjectBudget.project_id.in_(projects),
-            ProjectBudget.effective_date <= today,
-        )
-    ):
-        key = (b.project_id, b.cost_code_id)
-        if key not in latest or b.version > latest[key].version:
-            latest[key] = b
+    latest = project_service.effective_budgets(db, org, projects, today)
     for (pid, cid), b in latest.items():
         row(pid, cid).budget += b.budget_amount
 
@@ -372,11 +371,15 @@ class FulfillmentRow:
     expected_delivery_date: date | None
     ordered_amount: Decimal
     received_value: Decimal
-    invoiced_amount: Decimal
-    quantity_open: Decimal
-    quantity_accepted: Decimal
-    quantity_remaining: Decimal
-    percent_received: Decimal | None
+    invoiced_amount: Decimal  # approved / ready for export / exported invoices
+    invoiced_pending_amount: Decimal  # matching, in exception or awaiting approval
+    # Quantities are only summed when every line uses the same unit; otherwise None (REP-02).
+    unit_of_measure: str | None
+    mixed_units: bool
+    quantity_open: Decimal | None
+    quantity_accepted: Decimal | None
+    quantity_remaining: Decimal | None
+    percent_received: Decimal | None  # by value: received value / ordered line value
     overdue: bool
     deliveries: int
 
@@ -402,21 +405,28 @@ def po_fulfillment(db: Session, ctx: OrgContext, open_only: bool = True) -> list
                 PurchaseOrder.status.in_(statuses),
                 _in_scope(ctx, PurchaseOrder.project_id),
             )
-            .limit(1000)
+            .order_by(PurchaseOrder.po_number)
         ).all()
     )
     po_ids = [po.id for po, _, _ in pos]
-    invoiced = dict(
-        db.execute(
-            select(Invoice.purchase_order_id, func.sum(Invoice.total_amount))
-            .where(
-                Invoice.organization_id == org,
-                Invoice.purchase_order_id.in_(po_ids),
-                Invoice.status.in_(APPROVED_SPEND + PENDING_SPEND),
-            )
-            .group_by(Invoice.purchase_order_id)
-        ).all()
-    )
+
+    def invoiced_in(statuses: tuple[InvoiceStatus, ...]) -> dict[uuid.UUID, Decimal]:
+        return {
+            po_id: total or ZERO
+            for po_id, total in db.execute(
+                select(Invoice.purchase_order_id, func.sum(Invoice.total_amount))
+                .where(
+                    Invoice.organization_id == org,
+                    Invoice.purchase_order_id.in_(po_ids),
+                    Invoice.status.in_(statuses),
+                )
+                .group_by(Invoice.purchase_order_id)
+            ).all()
+            if po_id is not None
+        }
+
+    invoiced = invoiced_in(APPROVED_SPEND)
+    invoiced_pending = invoiced_in(PENDING_SPEND)
     deliveries = dict(
         db.execute(
             select(DeliveryRecord.purchase_order_id, func.count(DeliveryRecord.id))
@@ -433,13 +443,18 @@ def po_fulfillment(db: Session, ctx: OrgContext, open_only: bool = True) -> list
     for po, vendor_name, project_code in pos:
         lines = po_service.lines_of(db, po)
         receipts = po_service.receipts_for(db, po, lines)
-        open_qty = accepted = value = ZERO
+        open_qty = accepted = value = ordered_value = ZERO
+        any_remaining = False
+        units = {(ln.unit_of_measure or "").strip().lower() for ln in lines}
         for ln in lines:
             rc = receipts[ln.id]
             counted = min(rc.accepted, rc.open_quantity)
             open_qty += rc.open_quantity
             accepted += counted
             value += counted * ln.unit_price
+            ordered_value += rc.open_quantity * ln.unit_price
+            any_remaining = any_remaining or rc.open_quantity > counted
+        mixed = len(units) > 1
         remaining = max(ZERO, open_qty - accepted)
         out.append(
             FulfillmentRow(
@@ -451,15 +466,18 @@ def po_fulfillment(db: Session, ctx: OrgContext, open_only: bool = True) -> list
                 po.expected_delivery_date,
                 po.total_amount,
                 quantize_amount(value),
-                invoiced.get(po.id) or ZERO,
-                open_qty,
-                accepted,
-                remaining,
-                calc.pct(accepted, open_qty),
+                quantize_amount(invoiced.get(po.id) or ZERO),
+                quantize_amount(invoiced_pending.get(po.id) or ZERO),
+                None if mixed else (lines[0].unit_of_measure if lines else None),
+                mixed,
+                None if mixed else _qty(open_qty),
+                None if mixed else _qty(accepted),
+                None if mixed else _qty(remaining),
+                calc.pct(value, ordered_value),
                 bool(
                     po.expected_delivery_date
                     and po.expected_delivery_date < today
-                    and remaining > ZERO
+                    and any_remaining
                     and po.status in OPEN_PO
                 ),
                 deliveries.get(po.id, 0),
@@ -468,6 +486,10 @@ def po_fulfillment(db: Session, ctx: OrgContext, open_only: bool = True) -> list
     return sorted(
         out, key=lambda r: (not r.overdue, r.expected_delivery_date or date.max, r.po_number)
     )
+
+
+def _qty(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.0001"))
 
 
 # --- Vendor performance -------------------------------------------------------------------------
@@ -519,6 +541,7 @@ def vendor_performance(db: Session, ctx: OrgContext) -> list[VendorRow]:
         .group_by(PurchaseOrder.vendor_id)
     ).all():
         vendors[vid].purchase_orders = n
+    tz = _zone(db, ctx)
     for d, expected in db.execute(
         select(DeliveryRecord, PurchaseOrder.expected_delivery_date)
         .join(
@@ -532,7 +555,8 @@ def vendor_performance(db: Session, ctx: OrgContext) -> list[VendorRow]:
         v.deliveries += 1
         if expected is not None:
             v.deliveries_evaluable += 1
-            v.deliveries_on_time += int(d.received_at.date() <= expected)
+            # The organization's calendar date of receipt, not the UTC date (REP-01).
+            v.deliveries_on_time += int(d.received_at.astimezone(tz).date() <= expected)
     for vid, delivered, bad in db.execute(
         select(
             DeliveryRecord.vendor_id,
@@ -712,14 +736,16 @@ def processing_performance(db: Session, ctx: OrgContext, days: int = 90) -> Perf
         t["median_hours_to_resolve"] = d.median_hours
 
     weeks: dict[str, dict[str, Any]] = {}
+    tz = _zone(db, ctx)
 
     def bump(when: datetime | None, key: str) -> None:
         if when is None:
             return
+        week = calc.iso_week(when.astimezone(tz))  # organization calendar week (REP-05)
         w = weeks.setdefault(
-            calc.iso_week(when),
+            week,
             {
-                "week": calc.iso_week(when),
+                "week": week,
                 "invoices_received": 0,
                 "invoices_approved": 0,
                 "invoices_exported": 0,

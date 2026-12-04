@@ -12,8 +12,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal
-from typing import Any
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Any
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from app.core.errors import AppError
 from app.core.permissions import DECISION_ROLES, PROJECT_SCOPED_ROLES, Role
@@ -29,6 +31,66 @@ class NoPolicyError(AppError):
     code = "no_approval_policy"
 
 
+class DecisionReasonRequiredError(AppError):
+    status_code = 422
+    code = "decision_reason_required"
+
+
+class ReassignTargetError(AppError):
+    status_code = 422
+    code = "reassign_target_invalid"
+
+
+# Money bounds of a policy: non-negative, finite, at most 14 integer digits (NUMERIC(18,2)
+# amounts never exceed that), 2 decimals. Strings such as "abc", "NaN", "1e30" are refused.
+PolicyAmount = Annotated[Decimal, Field(ge=0, max_digits=16, decimal_places=2, allow_inf_nan=False)]
+
+
+class PolicyConditions(BaseModel):
+    """Typed policy conditions (APR-01/APR-02). ``None`` means "no condition"."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_amount: PolicyAmount | None = None
+    max_amount: PolicyAmount | None = None  # exclusive
+    non_po: StrictBool | None = None
+    vendor_approved: StrictBool | None = None
+    project_ids: list[uuid.UUID] | None = Field(default=None, max_length=100)
+
+
+def _error_text(exc: ValidationError) -> str:
+    parts = []
+    for err in exc.errors():
+        where = ".".join(str(x) for x in err["loc"]) or "conditions"
+        parts.append(f"{where}: {err['msg']}")
+    return "; ".join(parts)
+
+
+def parse_conditions(
+    conditions: Mapping[str, Any], document_type: str | None = None
+) -> dict[str, Any]:
+    """Validate and normalize conditions to their stored JSON form (decimal strings, real
+    booleans, UUID strings). Raises ``PolicyError`` with a readable message."""
+    unknown = set(conditions) - set(PolicyConditions.model_fields)
+    if unknown:
+        raise PolicyError(f"Unknown condition(s): {sorted(unknown)}")
+    try:
+        parsed = PolicyConditions.model_validate(dict(conditions))
+    except ValidationError as exc:
+        raise PolicyError(f"Invalid condition: {_error_text(exc)}") from None
+    lo = parsed.min_amount or Decimal("0")
+    if parsed.max_amount is not None and parsed.max_amount <= lo:
+        raise PolicyError("Amount range is invalid: max_amount must be above min_amount")
+    if parsed.project_ids is not None and len(set(parsed.project_ids)) != len(parsed.project_ids):
+        raise PolicyError("project_ids contains duplicates")
+    if document_type is not None and document_type != "invoice" and parsed.non_po is not None:
+        raise PolicyError("The non_po condition only applies to invoice policies")
+    out: dict[str, Any] = parsed.model_dump(mode="json", exclude_none=True)
+    if parsed.project_ids == []:
+        out.pop("project_ids", None)
+    return out
+
+
 @dataclass(frozen=True)
 class RequestFacts:
     amount: Decimal
@@ -37,15 +99,13 @@ class RequestFacts:
     vendor_approved: bool = True
 
 
-def validate_policy(conditions: Mapping[str, Any], steps: Sequence[Mapping[str, Any]]) -> None:
-    allowed_conditions = {"min_amount", "max_amount", "non_po", "project_ids", "vendor_approved"}
-    unknown = set(conditions) - allowed_conditions
-    if unknown:
-        raise PolicyError(f"Unknown condition(s): {sorted(unknown)}")
-    lo = Decimal(str(conditions.get("min_amount", "0")))
-    hi = conditions.get("max_amount")
-    if lo < 0 or (hi is not None and Decimal(str(hi)) <= lo):
-        raise PolicyError("Amount range is invalid")
+def validate_policy(
+    conditions: Mapping[str, Any],
+    steps: Sequence[Mapping[str, Any]],
+    document_type: str | None = None,
+) -> dict[str, Any]:
+    """Validate a policy; returns the normalized conditions."""
+    normalized = parse_conditions(conditions, document_type)
     if not steps:
         raise PolicyError("A policy needs at least one approval step")
     for s in steps:
@@ -58,27 +118,108 @@ def validate_policy(conditions: Mapping[str, Any], steps: Sequence[Mapping[str, 
             raise PolicyError(
                 f"Role(s) {bad} cannot approve; allowed: {sorted(x.value for x in DECISION_ROLES)}"
             )
+        if len(set(roles)) != len(roles):
+            raise PolicyError(f"Step roles contain duplicates: {roles}")
         if int(s.get("step", 0)) < 1 or int(s.get("count", 1)) < 1:
             raise PolicyError("Step numbers and counts start at 1")
+    return normalized
+
+
+def _amount(value: Any, default: Decimal | None) -> Decimal | None:
+    if value is None:
+        return default
+    try:
+        result = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return result if result.is_finite() else None
+
+
+def _flag(value: Any) -> bool:
+    """Stored flags are real booleans; tolerate legacy strings saved before APR-02."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes"}
+    return bool(value)
+
+
+def unfillable_reason(
+    steps: Sequence[Mapping[str, Any]], members: Sequence[tuple[uuid.UUID, str]]
+) -> str | None:
+    """Why the policy can never complete with these members, or None (APR-03).
+
+    Every approval slot needs a *different* person (one decision per person per request), so
+    the slots must be matched to distinct members holding one of the slot's roles. Uses a
+    simple augmenting-path bipartite matching; sizes are tiny (<= 50 slots)."""
+    slots: list[tuple[int, frozenset[str]]] = []
+    for s in steps:
+        for _ in range(int(s.get("count", 1))):
+            slots.append((int(s["step"]), frozenset(s.get("any_of_roles") or [])))
+    users = list(dict.fromkeys(members))
+    owner_of: dict[int, int] = {}  # user index -> slot index
+
+    def place(slot: int, seen: set[int]) -> bool:
+        for u, (_uid, role) in enumerate(users):
+            if role not in slots[slot][1] or u in seen:
+                continue
+            seen.add(u)
+            if u not in owner_of or place(owner_of[u], seen):
+                owner_of[u] = slot
+                return True
+        return False
+
+    unfilled = [i for i in range(len(slots)) if not place(i, set())]
+    if not unfilled:
+        return None
+    step, roles = slots[unfilled[0]]
+    holders = sum(1 for _uid, role in users if role in roles)
+    return (
+        f"This policy needs {len(slots)} different approvers, but step {step} "
+        f"({', '.join(sorted(roles))}) cannot be filled: only {holders} active member(s) hold "
+        "those roles and each person can decide only once per request. Add members or change "
+        "the steps."
+    )
 
 
 def matches(conditions: Mapping[str, Any], facts: RequestFacts) -> bool:
-    if facts.amount < Decimal(str(conditions.get("min_amount", "0"))):
+    lo = _amount(conditions.get("min_amount"), Decimal("0"))
+    hi = _amount(conditions.get("max_amount"), None)
+    if lo is None or (conditions.get("max_amount") is not None and hi is None):
+        return False  # malformed legacy bound: never apply the policy to anything
+    if facts.amount < lo:
         return False
-    hi = conditions.get("max_amount")
-    if hi is not None and facts.amount >= Decimal(str(hi)):
+    if hi is not None and facts.amount >= hi:
         return False
-    if conditions.get("non_po") is not None and bool(conditions["non_po"]) != facts.non_po:
+    if conditions.get("non_po") is not None and _flag(conditions["non_po"]) != facts.non_po:
         return False
     if (
         conditions.get("vendor_approved") is not None
-        and bool(conditions["vendor_approved"]) != facts.vendor_approved
+        and _flag(conditions["vendor_approved"]) != facts.vendor_approved
     ):
         return False
     project_ids = conditions.get("project_ids")
-    return not project_ids or (
-        facts.project_id is not None and str(facts.project_id) in project_ids
+    if not project_ids:
+        return True
+    if not isinstance(project_ids, list):
+        return False  # malformed legacy value
+    return facts.project_id is not None and str(facts.project_id) in {str(p) for p in project_ids}
+
+
+def overlaps(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """True when some request could match both condition sets (APR-07)."""
+    a_lo, b_lo = (
+        _amount(a.get("min_amount"), Decimal("0")),
+        _amount(b.get("min_amount"), Decimal("0")),
     )
+    a_hi, b_hi = _amount(a.get("max_amount"), None), _amount(b.get("max_amount"), None)
+    if a_lo is None or b_lo is None:
+        return False
+    if (a_hi is not None and a_hi <= b_lo) or (b_hi is not None and b_hi <= a_lo):
+        return False
+    for key in ("non_po", "vendor_approved"):
+        if a.get(key) is not None and b.get(key) is not None and _flag(a[key]) != _flag(b[key]):
+            return False
+    a_p, b_p = a.get("project_ids") or [], b.get("project_ids") or []
+    return not (a_p and b_p and not {str(x) for x in a_p} & {str(x) for x in b_p})
 
 
 def demo_steps(amount_tier: str) -> list[dict[str, Any]]:

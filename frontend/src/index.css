@@ -5,3 +5,8 @@
   outline: 2px solid var(--color-blue-600);
   outline-offset: 2px;
 }
+
+/* Programmatic focus targets (page <main> after navigation, popover panels) need no ring. */
+[tabindex="-1"]:focus {
+  outline: none;
+}

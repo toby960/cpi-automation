@@ -18,8 +18,12 @@ describe('validate', () => {
       amount: 'Enter an amount like 1250.00',
       email: 'Enter a valid email',
     })
-    expect(validate(FIELDS, { code: 'TOOLONG' })).toEqual({ code: 'Max 5 characters' })
+    expect(validate(FIELDS, { code: 'TOOLONG' })).toEqual({ code: 'Max 5 characters (currently 7)' })
     expect(validate(FIELDS, { code: 'OK', amount: '1250.5', email: 'a@b.example' })).toEqual({})
+  })
+
+  it('treats untouched (undefined) required fields as empty', () => {
+    expect(validate(FIELDS, {})).toEqual({ code: 'Code is required' })
   })
 
   it('never accepts amounts that would need float parsing tricks', () => {
@@ -45,5 +49,13 @@ describe('serverFieldErrors', () => {
     ])
     expect(serverFieldErrors(err)).toEqual({ code: 'String should match pattern' })
     expect(serverFieldErrors(new Error('x'))).toEqual({})
+  })
+
+  it('uses plain language with the field label', () => {
+    const err = new ApiError(422, 'validation_error', 'Request validation failed', 'r', [
+      { loc: ['body', 'code'], msg: 'Field required' },
+      { loc: ['body', 'display_name'], msg: 'String should have at most 200 characters' },
+    ])
+    expect(serverFieldErrors(err, FIELDS)).toEqual({ code: 'Code is required', display_name: 'Max 200 characters' })
   })
 })

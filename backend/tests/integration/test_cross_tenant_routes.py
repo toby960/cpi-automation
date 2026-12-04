@@ -57,6 +57,7 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
         "effective_date": "2026-01-01",
     },
     ("GET", "/vendors/{vendor_id}"): None,
+    ("GET", "/vendors/{vendor_id}/activity"): None,
     ("PATCH", "/vendors/{vendor_id}"): {"version": 1, "display_name": "hijack"},
     ("GET", "/materials/{material_id}"): None,
     ("PATCH", "/materials/{material_id}"): {"version": 1, "name": "hijack"},
@@ -107,6 +108,7 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
     ("GET", "/purchase-orders/{po_id}/timeline"): None,
     ("POST", "/invoices/{invoice_id}/prepare-export"): {"version": 1},
     ("POST", "/invoices/{invoice_id}/export"): None,
+    ("POST", "/invoices/{invoice_id}/export/abandon"): {"reason": "hijack"},
     ("POST", "/invoices/{invoice_id}/export/manual-confirm"): {
         "version": 1,
         "external_reference": "HIJACK-1",
@@ -133,6 +135,8 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
         "user_id": "{own_user_id}",
         "reason": "hijack",
     },
+    ("GET", "/approvals/{request_id}/steps/{step_id}/reassign-targets"): None,
+    ("POST", "/approvals/{request_id}/reroute"): {"reason": "hijack"},
     ("POST", "/invoices/{invoice_id}/approve"): {"decision": "approve"},
     ("PUT", "/approval-policies/{policy_id}"): {
         "name": "hijack",
@@ -142,6 +146,7 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
         "steps": [{"step": 1, "any_of_roles": ["owner"]}],
     },
     ("POST", "/approval-policies/{policy_id}/deactivate"): None,
+    ("POST", "/approval-policies/{policy_id}/reactivate"): None,
     ("POST", "/notifications/{notification_id}/read"): None,
     ("GET", "/requisitions/{req_id}"): None,
     ("PATCH", "/requisitions/{req_id}"): {"version": 1, "notes": "hijack"},
@@ -150,6 +155,7 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
     ("POST", "/requisitions/{req_id}/cancel"): {"version": 1, "reason": "hijack"},
     ("POST", "/requisitions/{req_id}/rfqs"): {"vendor_ids": ["{vendor_id}"]},
     ("POST", "/rfqs/{rfq_id}/send"): None,
+    ("POST", "/rfqs/{rfq_id}/cancel"): None,
     ("POST", "/requisitions/{req_id}/quotations"): {
         "vendor_id": "{vendor_id}",
         "lines": [{"description": "x", "quantity": "1", "unit_price": "1"}],

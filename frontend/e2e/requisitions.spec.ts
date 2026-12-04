@@ -26,7 +26,6 @@ test('seeded story: three quotes compared, on-time ABC recommended over cheaper 
 })
 
 test('request on a phone, approve, RFQ, quote, select and convert to a draft PO', async ({ page }) => {
-  page.on('dialog', (d) => d.accept())
   await page.setViewportSize({ width: 390, height: 844 })
   await signIn(page, 'sam.site@abc-construction.example')
   await page.goto('/requisitions/new')
@@ -47,6 +46,7 @@ test('request on a phone, approve, RFQ, quote, select and convert to a draft PO'
   await signIn(page, 'morgan.pm@abc-construction.example')
   await page.goto(url)
   await page.getByRole('region', { name: 'Approval' }).getByRole('button', { name: 'Approve' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('req-status')).toHaveText('Approved')
 
   await signIn(page, 'priya.procurement@abc-construction.example')
@@ -55,6 +55,7 @@ test('request on a phone, approve, RFQ, quote, select and convert to a draft PO'
   await page.getByRole('checkbox', { name: 'Prairie Steel Fabricators' }).check()
   await page.getByRole('button', { name: 'Draft RFQ' }).click()
   await page.getByRole('button', { name: 'Send RFQ' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('req-status')).toHaveText('Sourcing')
 
   for (const [vendor, price, days] of [['ABC Steel Supply', '2.10', '5'], ['Prairie Steel Fabricators', '1.95', '6']]) {
@@ -67,8 +68,10 @@ test('request on a phone, approve, RFQ, quote, select and convert to a draft PO'
   const best = page.getByTestId('quote-row').filter({ hasText: 'Recommended' })
   await expect(best).toContainText('Prairie Steel Fabricators')
   await best.getByRole('button', { name: 'Select' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(best).toContainText('Selected')
   await page.getByRole('button', { name: 'Create draft purchase order' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
   await expect(page.getByTestId('req-status')).toHaveText('Converted')
   await page.getByRole('link', { name: 'purchase order', exact: true }).click()
   await expect(page.getByTestId('po-status')).toHaveText('Draft')

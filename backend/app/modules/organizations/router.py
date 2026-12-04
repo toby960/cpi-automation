@@ -220,8 +220,8 @@ def update_organization(
         select(Organization).where(Organization.id == ctx.organization_id).with_for_update()
     ).one()
     changes = body.model_dump(exclude_unset=True)
-    if changes.get("timezone"):
-        members.valid_timezone(changes["timezone"])
+    if "timezone" in changes:
+        members.valid_timezone(changes["timezone"])  # empty or unknown -> 422 invalid_timezone
     before = {k: getattr(org, k) for k in changes}
     for k, v in changes.items():
         if k == "legal_name":

@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-04: QA round (5 testers, 5 fixers)
+
+- Full QA pass (security, procurement, invoices, approvals/accounting/reports, UI/UX): ~124
+  findings fixed or dispositioned, each fix with a regression test. Decisions D-73 to D-91
+  ("TRIAGE decision N" in code comments refers to these decisions).
+- Security: invites to existing accounts need that account's password (the link alone signed a
+  person in, across tenants); reset links only by owners and only for single-organization users;
+  only owners grant approval-authority roles; PDF active-content actions refused; concurrent owner
+  changes and idempotent requests serialized; oversized numbers, NUL bytes, huge offsets, large
+  bodies and database conflicts return clean 4xx (never 500).
+- Procurement: sent POs can no longer fall back to an editable draft; short-quantity quotes never
+  recommended; quote validation; budgets respect effective dates; site supervisors see no prices;
+  vendor payment details owner/finance-only; PO editors cannot approve their revision.
+- Invoices: PO locked during matching (no concurrent over-billing); corrections, rejections and
+  delivery reversals re-match dependent invoices; approval re-validates the latest match; documents
+  can no longer dead-end; closed POs, disputed deliveries, inactive vendors handled; field-level
+  extraction validation; non-PO confirmer cannot approve.
+- Approvals/accounting/reports: typed policy conditions; impossible policies refused; stuck
+  requests can be re-routed; refused approvals audited on every approve route; policy changes
+  notify owners/finance; mapping changes after approval need a second person; CSV totals no longer
+  double-count; duplicate accounting references refused; stuck exports recoverable; organization
+  timezone and value-based fulfillment in reports.
+- UI: phone navigation menu, no sideways scrolling at 375 px, accessible confirmation dialog and
+  success messages, form validation, page titles, 404 page, manual invoice entry and correction,
+  manual quotes for multi-line requisitions, skip link, outage banner.
+
 ## 2026-12-03: Completion pass (gaps found after Phase 10)
 
 - Migration `0011`: `account_tokens` (hashed single-use invitation and password-reset tokens).

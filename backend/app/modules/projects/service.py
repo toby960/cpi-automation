@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError, ConflictError, NotFoundError
@@ -113,35 +115,52 @@ class BudgetLine:
     cost_code: CostCode
 
 
+def today_for(db: Session, organization_id: uuid.UUID) -> date:
+    """Today's date in the organization's timezone."""
+    org = db.get_one(Organization, organization_id)
+    return datetime.now(ZoneInfo(org.timezone or "UTC")).date()
+
+
+def effective_budgets(
+    db: Session, organization_id: uuid.UUID, project_ids: Iterable[uuid.UUID], as_of: date
+) -> dict[tuple[uuid.UUID, uuid.UUID], ProjectBudget]:
+    """The budget in force on ``as_of`` per (project, cost code) (PROC-06).
+
+    The revision with the latest ``effective_date`` on or before ``as_of`` wins; revisions
+    with the same date are ordered by version. Future-dated revisions are not yet in force;
+    a back-dated revision does not override a later-dated one. History is never modified.
+    """
+    chosen: dict[tuple[uuid.UUID, uuid.UUID], ProjectBudget] = {}
+    for b in db.scalars(
+        select(ProjectBudget).where(
+            ProjectBudget.organization_id == organization_id,
+            ProjectBudget.project_id.in_(list(project_ids)),
+            ProjectBudget.effective_date <= as_of,
+        )
+    ):
+        key = (b.project_id, b.cost_code_id)
+        cur = chosen.get(key)
+        if cur is None or (b.effective_date, b.version) > (cur.effective_date, cur.version):
+            chosen[key] = b
+    return chosen
+
+
 def current_budget(db: Session, ctx: OrgContext, project_id: uuid.UUID) -> list[BudgetLine]:
-    """Latest version per cost code."""
-    latest = (
-        select(
-            ProjectBudget.cost_code_id,
-            func.max(ProjectBudget.version).label("version"),
-        )
-        .where(
-            ProjectBudget.organization_id == ctx.organization_id,
-            ProjectBudget.project_id == project_id,
-        )
-        .group_by(ProjectBudget.cost_code_id)
-        .subquery()
+    """The budget in force today per cost code (see ``effective_budgets``)."""
+    budgets = effective_budgets(
+        db, ctx.organization_id, [project_id], today_for(db, ctx.organization_id)
     )
-    rows = db.execute(
-        select(ProjectBudget, CostCode)
-        .join(
-            latest,
-            (latest.c.cost_code_id == ProjectBudget.cost_code_id)
-            & (latest.c.version == ProjectBudget.version),
+    codes = {
+        c.id: c
+        for c in db.scalars(
+            select(CostCode).where(
+                CostCode.organization_id == ctx.organization_id,
+                CostCode.id.in_({cid for _, cid in budgets}),
+            )
         )
-        .join(CostCode, CostCode.id == ProjectBudget.cost_code_id)
-        .where(
-            ProjectBudget.organization_id == ctx.organization_id,
-            ProjectBudget.project_id == project_id,
-        )
-        .order_by(CostCode.code)
-    ).all()
-    return [BudgetLine(b, c) for b, c in rows]
+    }
+    lines = [BudgetLine(b, codes[cid]) for (_, cid), b in budgets.items()]
+    return sorted(lines, key=lambda ln: ln.cost_code.code)
 
 
 def budget_history(

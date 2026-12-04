@@ -90,6 +90,7 @@ class InvoiceFacts:
     total_amount: Decimal
     non_po_confirmed: bool
     lines: tuple[InvoiceLineFacts, ...]
+    vendor_status: str | None = None  # status of the selected vendor record (INV-19)
 
 
 @dataclass(frozen=True)
@@ -157,8 +158,43 @@ class MatchResult:
 
 
 def normalize_invoice_number(value: str) -> str:
-    """'INV-2026-1048', 'inv 2026 1048' and 'INV2026/1048' compare equal."""
-    return re.sub(r"[^A-Z0-9]", "", value.upper())
+    """'INV-2026-1048', 'inv 2026 1048' and 'INV2026/1048' compare equal, and so do
+    'INV-D-01' and 'INV-D-1' (leading zeros of each number group are ignored)."""
+    tokens = re.findall(r"[A-Z]+|[0-9]+", value.upper())
+    return "".join(t.lstrip("0") or "0" if t.isdigit() else t for t in tokens)
+
+
+# Unit spellings that mean the same unit. Anything else is compared literally and a
+# difference still needs a person (no quantity conversion, A-04).
+_UNIT_ALIASES = {
+    "each": "ea",
+    "ea.": "ea",
+    "feet": "ft",
+    "foot": "ft",
+    "ft.": "ft",
+    "lbs": "lb",
+    "pound": "lb",
+    "pounds": "lb",
+    "tons": "ton",
+    "gallon": "gal",
+    "gallons": "gal",
+    "yard": "yd",
+    "yards": "yd",
+    "hour": "hr",
+    "hours": "hr",
+    "hrs": "hr",
+    "pcs": "pc",
+    "piece": "pc",
+    "pieces": "pc",
+    "bags": "bag",
+    "boxes": "box",
+    "rolls": "roll",
+}
+
+
+def normalize_unit(value: str | None) -> str:
+    unit = " ".join((value or "").lower().split())
+    return _UNIT_ALIASES.get(unit, unit)
 
 
 def normalize_text(value: str | None) -> str:
@@ -235,6 +271,18 @@ def evaluate(
                 "active vendor record.",
                 "Select the correct vendor on the invoice, or set up and approve the vendor first.",
                 {"vendor_name_extracted": invoice.vendor_name_extracted},
+            )
+        )
+    elif invoice.vendor_status not in (None, "active"):
+        findings.append(
+            Finding(
+                "vendor_inactive",
+                "doc",
+                "high",
+                f"Vendor is {invoice.vendor_status}",
+                f"The selected vendor record is {invoice.vendor_status}, not active.",
+                "Check the vendor with procurement: activate it, or select the correct vendor.",
+                {"vendor_status": invoice.vendor_status},
             )
         )
 
@@ -351,7 +399,7 @@ def evaluate(
                 {"invoice_currency": invoice.currency, "po_currency": po.currency},
             )
         )
-    if po.status in ("draft", "cancelled") or not po.has_been_sent:
+    if po.status in ("draft", "cancelled", "closed") or not po.has_been_sent:
         findings.append(
             Finding(
                 "po_invalid",
@@ -411,7 +459,9 @@ def evaluate(
             accepted=pl.accepted,
             previously_billed=pl.previously_billed,
         )
-        if ln.unit_of_measure and ln.unit_of_measure.lower() != pl.unit_of_measure.lower():
+        if ln.unit_of_measure and normalize_unit(ln.unit_of_measure) != normalize_unit(
+            pl.unit_of_measure
+        ):
             result.ok = False
             findings.append(
                 Finding(
@@ -426,9 +476,11 @@ def evaluate(
             )
         if pl.unit_price > 0 and ln.unit_price > pl.unit_price:
             diff = ln.unit_price - pl.unit_price
-            pct = (diff / pl.unit_price * HUNDRED).quantize(Decimal("0.01"))
+            pct = (diff / pl.unit_price * HUNDRED).quantize(Decimal("0.01"))  # display only
             result.price_variance_pct = pct
-            if pct > policy.price_tolerance_pct and diff > policy.price_tolerance_amount:
+            # Compare unrounded values: +2.004% must not pass a 2% tolerance (INV-13).
+            over_pct = diff * HUNDRED > policy.price_tolerance_pct * pl.unit_price
+            if over_pct and diff > policy.price_tolerance_amount:
                 result.ok = False
                 findings.append(
                     Finding(

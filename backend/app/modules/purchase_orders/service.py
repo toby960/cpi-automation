@@ -19,12 +19,17 @@ from app.core.sequences import next_number
 from app.core.tenancy import OrgContext
 from app.modules.approvals import service as approvals
 from app.modules.approvals.models import ApprovalEntity, ApprovalRequest, RequestStatus
+from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_audit
 from app.modules.cost_codes.models import CostCode
 from app.modules.materials.models import Material
 from app.modules.organizations.models import Organization
-from app.modules.projects.access import can_access_project, ensure_project_access
-from app.modules.projects.models import Project, ProjectStatus
+from app.modules.projects.access import (
+    can_access_project,
+    ensure_open_for_purchasing,
+    ensure_project_access,
+)
+from app.modules.projects.models import Project
 from app.modules.purchase_orders import rules
 from app.modules.purchase_orders.models import (
     POStatus,
@@ -119,8 +124,7 @@ def _project(db: Session, ctx: OrgContext, project_id: uuid.UUID) -> Project:
     ).one_or_none()
     if project is None or not can_access_project(ctx, project.id):
         raise NotFoundError("Project not found")
-    if project.status in (ProjectStatus.COMPLETED, ProjectStatus.ARCHIVED):
-        raise PORuleError(f"Project is {project.status.value}; purchase orders are not allowed")
+    ensure_open_for_purchasing(project)
     return project
 
 
@@ -289,6 +293,10 @@ def _audit(
 
 def _set_status(po: PurchaseOrder, target: POStatus) -> POStatus:
     previous = po.status
+    if previous is target:
+        raise rules.InvalidTransitionError(
+            f"The purchase order is already {target.value.replace('_', ' ')}"
+        )
     rules.ensure_transition(previous, target)
     po.status = target
     po.version += 1
@@ -348,7 +356,7 @@ def update_draft(
     lines_in: list[POLineIn] | None,
 ) -> None:
     check_version(po.version, version)
-    if po.status is not S.DRAFT:
+    if po.status is not S.DRAFT or po.sent_revision is not None:
         raise rules.InvalidTransitionError(
             "Only draft purchase orders can be edited; use a revision (change order) instead"
         )
@@ -373,6 +381,31 @@ def update_draft(
     _audit(db, ctx, po, "purchase_order.updated", before=before, after=snapshot(po, lines))
 
 
+EDIT_ACTIONS = ("purchase_order.created", "purchase_order.updated", "purchase_order.revised")
+
+
+def revision_editors(db: Session, po: PurchaseOrder) -> set[uuid.UUID]:
+    """Users who created or changed the content (header or lines) of the current revision.
+
+    They cannot approve that revision (APR-06, CLAUDE.md §5.7). Read from the audit trail:
+    every create/update/revise row carries the revision it produced in ``after_json``.
+    """
+    rows = db.execute(
+        select(AuditLog.actor_id, AuditLog.after_json).where(
+            AuditLog.organization_id == po.organization_id,
+            AuditLog.entity_type == "purchase_order",
+            AuditLog.entity_id == po.id,
+            AuditLog.action.in_(EDIT_ACTIONS),
+            AuditLog.actor_id.is_not(None),
+        )
+    ).all()
+    return {
+        actor
+        for actor, after in rows
+        if actor is not None and (after or {}).get("revision") == po.revision
+    }
+
+
 def _open_approval(db: Session, ctx: OrgContext, po: PurchaseOrder) -> None:
     """Start the policy-driven approval for the current revision (Phase 6 engine)."""
     request = approvals.open_request(
@@ -385,9 +418,10 @@ def _open_approval(db: Session, ctx: OrgContext, po: PurchaseOrder) -> None:
         amount=po.total_amount,
         currency=po.currency,
         project_id=po.project_id,
-        # The creator and whoever submits this revision cannot approve it (CLAUDE.md §5.7).
+        # The creator, whoever edited this revision and whoever submits it cannot approve
+        # it (CLAUDE.md §5.7, APR-06).
         requested_by=po.created_by_user_id,
-        excluded_user_ids={po.created_by_user_id, ctx.user_id},
+        excluded_user_ids={po.created_by_user_id, ctx.user_id} | revision_editors(db, po),
         vendor_approved=bool(
             db.scalar(
                 select(Vendor.approved_vendor).where(
@@ -406,6 +440,13 @@ def active_request(db: Session, po: PurchaseOrder) -> ApprovalRequest | None:
 
 def submit(db: Session, ctx: OrgContext, po: PurchaseOrder, version: int) -> None:
     check_version(po.version, version)
+    if po.status is not S.DRAFT or po.sent_revision is not None:
+        # After approval the only way to change a PO is an explicit change order (revise),
+        # which snapshots the approved revision first (CLAUDE.md §5.2, PROC-01).
+        raise rules.InvalidTransitionError(
+            f"Only draft purchase orders can be submitted; a {po.status.value.replace('_', ' ')} "
+            "purchase order is changed through a change order (revise)"
+        )
     lines = lines_of(db, po)
     missing = [ln.line_number for ln in lines if ln.cost_code_id is None]
     if missing:
@@ -490,11 +531,14 @@ def _on_rejected(
     db: Session, ctx: OrgContext, request: ApprovalRequest, reason: str | None
 ) -> None:
     po = _po_for(db, request)
-    if po.revision == 1:
+    if po.revision == 1 and po.sent_revision is None:
         _set_status(po, S.DRAFT)  # first approval round: back to draft for editing
+        po.status_reason = reason
     else:
+        # A rejected change order never reopens the PO for editing: the last approved
+        # revision is restored (PROC-01). The reason lives in the version history and the
+        # audit trail, not in the PO's own note/status reason (PROC-11).
         _restore_previous_revision(db, ctx, po, reason or "")
-    po.status_reason = reason
     _audit(
         db,
         ctx,
@@ -526,7 +570,9 @@ def _restore_previous_revision(
             PurchaseOrderVersion.purchase_order_id == po.id,
             PurchaseOrderVersion.revision == po.revision - 1,
         )
-    ).one()
+    ).one_or_none()
+    if approved is None:
+        raise PORuleError("No previously approved revision exists to restore")
     snap = approved.snapshot_json
     lines_in = [
         POLineIn.model_validate({k: v for k, v in ln.items() if k in POLineIn.model_fields})
@@ -544,6 +590,7 @@ def _restore_previous_revision(
         raise PORuleError("Cannot restore the previous revision")
     po.revision += 1
     po.status = restored  # rollback to the pre-change-order state (a REVISABLE status)
+    po.status_reason = None
     po.version += 1
     _sync_receiving_status(db, po)
 
@@ -557,13 +604,43 @@ def send(db: Session, ctx: OrgContext, po: PurchaseOrder, version: int) -> None:
     _audit(db, ctx, po, "purchase_order.sent", after={"revision": po.revision})
 
 
+ACKNOWLEDGEABLE = frozenset({S.SENT, S.ACKNOWLEDGED, S.PARTIALLY_RECEIVED, S.FULLY_RECEIVED})
+
+
 def acknowledge(
     db: Session, ctx: OrgContext, po: PurchaseOrder, version: int, vendor_reference: str | None
 ) -> None:
+    """Record the vendor's acknowledgement of the sent revision, once per sending.
+
+    Acknowledgement is a fact about the vendor, not a receiving state: a PO that already
+    has receipts keeps its receiving-derived status (PROC-10)."""
     check_version(po.version, version)
-    _set_status(po, S.ACKNOWLEDGED)
+    if po.status not in ACKNOWLEDGEABLE:
+        raise rules.InvalidTransitionError(
+            f"A {po.status.value.replace('_', ' ')} purchase order cannot be acknowledged"
+        )
+    if (
+        po.acknowledged_at is not None
+        and po.sent_at is not None
+        and (po.acknowledged_at >= po.sent_at)
+    ):
+        raise rules.InvalidTransitionError(
+            "The vendor has already acknowledged this purchase order"
+        )
+    before = {"vendor_reference": po.vendor_reference, "acknowledged_at": po.acknowledged_at}
     po.acknowledged_at, po.vendor_reference = now(), vendor_reference
-    _audit(db, ctx, po, "purchase_order.acknowledged", after={"vendor_reference": vendor_reference})
+    if po.status is S.SENT:
+        _set_status(po, S.ACKNOWLEDGED)
+    else:
+        po.version += 1
+    _audit(
+        db,
+        ctx,
+        po,
+        "purchase_order.acknowledged",
+        before=before,
+        after={"vendor_reference": vendor_reference, "revision": po.sent_revision},
+    )
 
 
 def revise(
@@ -595,6 +672,8 @@ def revise(
     _recompute_totals(po, lines)  # keep the DB total CHECK satisfied at the next flush
     lines = _apply_lines(db, ctx, po, lines_in, lines, receipts)
     _recompute_totals(po, lines)
+    if _content(snapshot(po, lines)) == _content(before):
+        raise PORuleError("The change order makes no changes to the purchase order")
     # Snapshot the previous revision only once the change is known to be valid.
     db.add(
         PurchaseOrderVersion(
@@ -620,6 +699,17 @@ def revise(
         after=snapshot(po, lines),
         reason=reason,
     )
+
+
+def _content(snap: dict[str, Any]) -> dict[str, Any]:
+    """The commercial content of a snapshot (what a change order can change), with amounts
+    compared as numbers ("0" == "0.00")."""
+    money = ("subtotal", "tax_amount", "shipping_amount", "total_amount")
+    return {
+        k: (Decimal(v) if k in money and v is not None else v)
+        for k, v in snap.items()
+        if k not in ("status", "revision", "po_number")
+    }
 
 
 def cancel(db: Session, ctx: OrgContext, po: PurchaseOrder, version: int, reason: str) -> None:

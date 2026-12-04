@@ -5,15 +5,16 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, StringConstraints
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.errors import ConflictError, NotFoundError
 from app.core.permissions import Permission, Role
 from app.core.schemas import RequestModel
-from app.core.tenancy import OrgContext, get_in_org
+from app.core.tenancy import OrgContext
 from app.modules.approvals import rules, service
+from app.modules.approvals.dependencies import require_audited_decision
 from app.modules.approvals.models import (
     ApprovalEntity,
     ApprovalPolicy,
@@ -22,16 +23,17 @@ from app.modules.approvals.models import (
 )
 from app.modules.audit.service import record_audit
 from app.modules.auth.dependencies import require
-from app.modules.invoices.models import Invoice
 from app.modules.notifications import service as notifications
 from app.modules.organizations.models import MembershipStatus, OrganizationMembership
-from app.modules.purchase_orders.models import PurchaseOrder
-from app.modules.requisitions.models import Requisition
+from app.modules.projects.models import Project
 
 router = APIRouter(tags=["approvals"])
 DbSession = Annotated[Session, Depends(get_db)]
 CanRead = Annotated[OrgContext, Depends(require(Permission.APPROVALS_READ))]
-CanDecide = Annotated[OrgContext, Depends(require(Permission.APPROVALS_DECIDE))]
+CanDecide = Annotated[
+    OrgContext,
+    Depends(require_audited_decision(Permission.APPROVALS_DECIDE, None, "request_id")),
+]
 CanManagePolicies = Annotated[OrgContext, Depends(require(Permission.APPROVAL_POLICIES_MANAGE))]
 Comment = Annotated[str, StringConstraints(strip_whitespace=True, max_length=1000)]
 Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=1000)]
@@ -44,6 +46,10 @@ class DecisionIn(RequestModel):
 
 class ReassignIn(RequestModel):
     user_id: uuid.UUID
+    reason: Reason
+
+
+class RerouteIn(RequestModel):
     reason: Reason
 
 
@@ -63,24 +69,13 @@ class PolicyIn(RequestModel):
     due_hours: int = Field(default=48, ge=1, le=24 * 30)
 
 
-def _entity_label(db: Session, request: ApprovalRequest) -> str:
-    if request.entity_type is ApprovalEntity.PURCHASE_ORDER:
-        po = get_in_org(db, PurchaseOrder, request.organization_id, request.entity_id)
-        return f"PO {po.po_number}" if po else "Purchase order"
-    if request.entity_type is ApprovalEntity.REQUISITION:
-        req = get_in_org(db, Requisition, request.organization_id, request.entity_id)
-        return f"Requisition {req.requisition_number}" if req else "Requisition"
-    inv = get_in_org(db, Invoice, request.organization_id, request.entity_id)
-    return f"Invoice {inv.invoice_number}" if inv else "Invoice"
-
-
 def _out(db: Session, ctx: OrgContext, request: ApprovalRequest) -> dict[str, Any]:
     state = service.state_for(db, ctx, request)
     return {
         **service.summary(db, request),
         "entity_type": request.entity_type,
         "entity_id": request.entity_id,
-        "entity_label": _entity_label(db, request),
+        "entity_label": service.entity_label(db, request),
         "link": service._link(request),
         "can_decide": state.check.allowed,
         "reason": state.check.reason,
@@ -95,23 +90,28 @@ def list_approvals(
     scope: Literal["mine", "all"] = "mine",
     status: Literal["pending", "completed", "all"] = "pending",
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
 ) -> dict[str, Any]:
+    """``total`` is the real number of matching requests (APR-13). ``scope=all`` pages in SQL;
+    ``scope=mine`` must evaluate who can decide, which only pending requests allow, so it
+    checks every pending request in scope (no hidden 500-row cut-off)."""
     stmt = select(ApprovalRequest).where(ApprovalRequest.organization_id == ctx.organization_id)
     if ctx.is_project_scoped:
         stmt = stmt.where(ApprovalRequest.project_id.in_(ctx.project_ids))
-    if status == "pending":
+    if status == "pending" or scope == "mine":
         stmt = stmt.where(ApprovalRequest.status == RequestStatus.PENDING)
     elif status == "completed":
         stmt = stmt.where(ApprovalRequest.status != RequestStatus.PENDING)
-    items = []
-    for request in db.scalars(stmt.order_by(ApprovalRequest.created_at.desc()).limit(500)):
-        out = _out(db, ctx, request)
-        if scope == "mine" and not out["can_decide"]:
-            continue
-        items.append(out)
-        if len(items) >= limit:
-            break
-    return {"items": items, "total": len(items)}
+    ordered = stmt.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id)
+    if scope == "all":
+        total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+        rows = db.scalars(ordered.offset(offset).limit(limit))
+        return {"items": [_out(db, ctx, r) for r in rows], "total": total}
+    mine = [r for r in db.scalars(ordered) if service.state_for(db, ctx, r).check.allowed]
+    return {
+        "items": [_out(db, ctx, r) for r in mine[offset : offset + limit]],
+        "total": len(mine),
+    }
 
 
 @router.get("/approvals/{request_id}")
@@ -137,6 +137,29 @@ def reassign(
     service.reassign(db, ctx, request, step_id, body.user_id, body.reason)
     db.commit()
     return _out(db, ctx, request)
+
+
+@router.get("/approvals/{request_id}/steps/{step_id}/reassign-targets")
+def reassign_targets(
+    request_id: uuid.UUID, step_id: uuid.UUID, ctx: CanRead, db: DbSession
+) -> list[dict[str, Any]]:
+    """People this pending step can be delegated to (eligible roles, project access, not
+    excluded, not already decided). Lets the UI offer only valid choices (APR-09)."""
+    request = service.load_request(db, ctx, request_id)
+    return [
+        {"id": u.id, "full_name": u.full_name}
+        for u in service.reassign_targets(db, ctx, request, step_id)
+    ]
+
+
+@router.post("/approvals/{request_id}/reroute")
+def reroute(request_id: uuid.UUID, body: RerouteIn, ctx: CanRead, db: DbSession) -> dict[str, Any]:
+    """Cancel a stuck request and route the record again under the current policies
+    (owner/finance; audited as ``approval.rerouted``). Returns the new request."""
+    request = service.load_request(db, ctx, request_id, for_update=True)
+    new = service.reroute(db, ctx, request, body.reason)
+    db.commit()
+    return _out(db, ctx, new)
 
 
 # --- Policies ---------------------------------------------------------------------------------
@@ -198,16 +221,64 @@ def _notify_policy_change(db: Session, ctx: OrgContext, p: ApprovalPolicy, actio
     )
 
 
-def _save(db: Session, ctx: OrgContext, body: PolicyIn, key: str, version: int) -> ApprovalPolicy:
+def _check_policy(
+    db: Session,
+    ctx: OrgContext,
+    body: PolicyIn,
+    steps: list[dict[str, Any]],
+    replacing_key: str | None,
+) -> dict[str, Any]:
+    """Typed conditions (APR-01/02), completable steps (APR-03), no silent priority tie with an
+    overlapping policy (APR-07). Returns the normalized conditions."""
+    conditions = rules.validate_policy(body.conditions, steps, body.document_type.value)
+    project_ids = conditions.get("project_ids") or []
+    if project_ids:
+        known = set(
+            db.scalars(
+                select(Project.id).where(
+                    Project.organization_id == ctx.organization_id,
+                    Project.id.in_([uuid.UUID(p) for p in project_ids]),
+                )
+            )
+        )
+        if len(known) != len(project_ids):
+            raise rules.PolicyError("project_ids contains a project that does not exist")
+    reason = rules.unfillable_reason(steps, service.approver_members(db, ctx.organization_id))
+    if reason:
+        raise rules.PolicyError(reason)
+    for other in db.scalars(
+        select(ApprovalPolicy).where(
+            ApprovalPolicy.organization_id == ctx.organization_id,
+            ApprovalPolicy.document_type == body.document_type,
+            ApprovalPolicy.active.is_(True),
+            ApprovalPolicy.priority == body.priority,
+        )
+    ):
+        if other.policy_key != replacing_key and rules.overlaps(conditions, other.conditions_json):
+            raise rules.PolicyError(
+                f"Priority {body.priority} is already used by the overlapping policy "
+                f"'{other.name}'; choose a different priority so the order is explicit"
+            )
+    return conditions
+
+
+def _save(
+    db: Session,
+    ctx: OrgContext,
+    body: PolicyIn,
+    key: str,
+    version: int,
+    replacing_key: str | None = None,
+) -> ApprovalPolicy:
     steps = [s.model_dump() for s in body.steps]
-    rules.validate_policy(body.conditions, steps)
+    conditions = _check_policy(db, ctx, body, steps, replacing_key)
     p = ApprovalPolicy(
         organization_id=ctx.organization_id,
         policy_key=key,
         name=body.name,
         document_type=body.document_type,
         priority=body.priority,
-        conditions_json=body.conditions,
+        conditions_json=conditions,
         steps_json=steps,
         due_hours=body.due_hours,
         active=True,
@@ -258,7 +329,8 @@ def update_policy(
     if not old.active:
         raise ConflictError("Only the active version of a policy can be edited")
     old.active = False
-    new = _save(db, ctx, body, old.policy_key, old.version + 1)
+    db.flush()
+    new = _save(db, ctx, body, old.policy_key, old.version + 1, replacing_key=old.policy_key)
     record_audit(
         db,
         ctx=ctx,
@@ -278,14 +350,65 @@ def deactivate_policy(
     policy_id: uuid.UUID, ctx: CanManagePolicies, db: DbSession
 ) -> dict[str, Any]:
     p = _load_policy(db, ctx, policy_id)
+    if not p.active:
+        raise ConflictError("This policy version is already inactive")
+    before = _policy_out(p)
     p.active = False
+    db.flush()
     record_audit(
         db,
         ctx=ctx,
         action="approval_policy.deactivated",
         entity_type="approval_policy",
         entity_id=p.id,
+        before=before,
+        after=_policy_out(p),
     )
     _notify_policy_change(db, ctx, p, "deactivated")
     db.commit()
     return _policy_out(p)
+
+
+@router.post("/approval-policies/{policy_id}/reactivate", status_code=201)
+def reactivate_policy(
+    policy_id: uuid.UUID, ctx: CanManagePolicies, db: DbSession
+) -> dict[str, Any]:
+    """Restore a deactivated policy as a new version (APR-08). The policy is re-validated
+    against today's members and other policies; history is never rewritten."""
+    old = _load_policy(db, ctx, policy_id)
+    active = db.scalar(
+        select(ApprovalPolicy.id).where(
+            ApprovalPolicy.organization_id == ctx.organization_id,
+            ApprovalPolicy.policy_key == old.policy_key,
+            ApprovalPolicy.active.is_(True),
+        )
+    )
+    if active is not None:
+        raise ConflictError("This policy already has an active version")
+    latest = db.scalar(
+        select(func.max(ApprovalPolicy.version)).where(
+            ApprovalPolicy.organization_id == ctx.organization_id,
+            ApprovalPolicy.policy_key == old.policy_key,
+        )
+    )
+    body = PolicyIn(
+        name=old.name,
+        document_type=old.document_type,
+        priority=old.priority,
+        conditions=dict(old.conditions_json),
+        steps=[StepIn.model_validate(s) for s in old.steps_json],
+        due_hours=old.due_hours,
+    )
+    new = _save(db, ctx, body, old.policy_key, int(latest or old.version) + 1, old.policy_key)
+    record_audit(
+        db,
+        ctx=ctx,
+        action="approval_policy.reactivated",
+        entity_type="approval_policy",
+        entity_id=new.id,
+        before=_policy_out(old),
+        after=_policy_out(new),
+    )
+    _notify_policy_change(db, ctx, new, "reactivated")
+    db.commit()
+    return _policy_out(new)

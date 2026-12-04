@@ -51,9 +51,19 @@ from app.modules.projects.access import can_access_project
 from app.modules.projects.models import Project
 from app.modules.purchase_orders import service as po_service
 from app.modules.purchase_orders.models import PurchaseOrder
+from app.modules.receiving.models import DeliveryLine, DeliveryRecord, DeliveryStatus
 from app.modules.vendors.models import Vendor, VendorStatus
 
 ZERO = Decimal("0")
+# Column limits: Numeric(18, 2) amounts and Numeric(18, 4) quantities/prices.
+MAX_AMOUNT = Decimal("1e16")
+MAX_UNIT_VALUE = Decimal("1e14")
+# Invoices that are already a committed claim on the PO, whenever they arrived.
+COMMITTED_STATUSES = (
+    InvoiceStatus.APPROVED,
+    InvoiceStatus.READY_FOR_EXPORT,
+    InvoiceStatus.EXPORTED,
+)
 _SUFFIXES = re.compile(r"\b(llc|inc|incorporated|co|corp|corporation|ltd|company|fictional)\b")
 
 
@@ -133,13 +143,43 @@ def load_invoice(
         Invoice.organization_id == ctx.organization_id, Invoice.id == invoice_id
     )
     if for_update:
-        stmt = stmt.with_for_update()
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
     inv = db.scalars(stmt).one_or_none()
     if inv is None or (
         ctx.is_project_scoped
         and (inv.project_id is None or not can_access_project(ctx, inv.project_id))
     ):
         raise NotFoundError("Invoice not found")
+    return inv
+
+
+def lock_po(db: Session, org_id: uuid.UUID, po_id: uuid.UUID) -> PurchaseOrder | None:
+    """Row-lock a PO for the read-check-write of cumulative billing (INV-01, decision 8).
+
+    Every invoice change that affects billing on a PO takes this lock *before* any
+    invoice row lock, so invoices of one PO are matched one after another."""
+    return db.scalars(
+        select(PurchaseOrder)
+        .where(PurchaseOrder.organization_id == org_id, PurchaseOrder.id == po_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+
+def lock_invoice(
+    db: Session,
+    ctx: OrgContext,
+    invoice_id: uuid.UUID,
+    extra_po_ids: tuple[uuid.UUID | None, ...] = (),
+) -> Invoice:
+    """Lock order PO(s) -> invoice, the same order receiving and matching use."""
+    current = load_invoice(db, ctx, invoice_id)
+    po_ids = sorted({p for p in (current.purchase_order_id, *extra_po_ids) if p}, key=str)
+    for po_id in po_ids:
+        lock_po(db, ctx.organization_id, po_id)
+    inv = load_invoice(db, ctx, invoice_id, for_update=True)
+    if inv.purchase_order_id and inv.purchase_order_id not in po_ids:
+        lock_po(db, ctx.organization_id, inv.purchase_order_id)  # changed meanwhile
     return inv
 
 
@@ -180,14 +220,24 @@ def _write(
 ) -> Invoice:
     if not lines:
         raise InvoiceRuleError("An invoice needs at least one line")
+    check_currency(db, org_id, header.currency)
+    validate_values(
+        lines,
+        total_amount=header.total_amount,
+        other_amounts=(
+            header.subtotal,
+            header.tax_amount,
+            header.shipping_amount,
+            header.discount_amount,
+        ),
+        invoice_date=header.invoice_date,
+        due_date=header.due_date,
+    )
     po = None
     if header.purchase_order_id:
-        po = db.scalars(
-            select(PurchaseOrder).where(
-                PurchaseOrder.organization_id == org_id,
-                PurchaseOrder.id == header.purchase_order_id,
-            )
-        ).one_or_none()
+        # Lock before the invoice exists, so concurrent invoices on this PO are
+        # received and matched strictly one after another (INV-01).
+        po = lock_po(db, org_id, header.purchase_order_id)
         if po is None:
             raise NotFoundError("Purchase order not found")
     inv = Invoice(
@@ -238,6 +288,53 @@ def _write(
         },
     )
     return inv
+
+
+def check_currency(db: Session, org_id: uuid.UUID, currency: str) -> None:
+    """Multi-currency conversion is deferred (decision 10): refuse, do not guess."""
+    org_currency = db.scalar(select(Organization.default_currency).where(Organization.id == org_id))
+    if currency != org_currency:
+        raise InvoiceRuleError(
+            f"Invoices in {currency} are not supported: this organization works in "
+            f"{org_currency} and currency conversion is not available. Ask the supplier for "
+            f"an invoice in {org_currency}."
+        )
+
+
+def validate_values(
+    lines: list[LineIn],
+    *,
+    total_amount: Decimal,
+    other_amounts: tuple[Decimal | None, ...] = (),
+    invoice_date: date | None = None,
+    due_date: date | None = None,
+) -> None:
+    """Domain checks shared by create and edit (INV-11, INV-17)."""
+    if total_amount <= 0:
+        raise InvoiceRuleError(
+            "The invoice total must be greater than zero. Credit notes and zero-value invoices "
+            "are not supported yet; record them in the accounting system."
+        )
+    for amount in (total_amount, *other_amounts):
+        if amount is not None and abs(amount) >= MAX_AMOUNT:
+            raise InvoiceRuleError("An amount is too large to be a valid invoice amount")
+        if amount is not None and amount < 0:
+            raise InvoiceRuleError("Tax, shipping, discount and subtotal cannot be negative")
+    for number, ln in enumerate(lines, start=1):
+        if ln.quantity <= 0:
+            raise InvoiceRuleError(
+                f"Line {number}: quantity must be greater than zero (credit notes and returns "
+                "are not supported yet)"
+            )
+        if ln.unit_price < 0:
+            raise InvoiceRuleError(f"Line {number}: unit price cannot be negative")
+        if ln.quantity >= MAX_UNIT_VALUE or ln.unit_price >= MAX_UNIT_VALUE:
+            raise InvoiceRuleError(f"Line {number}: quantity or unit price is too large")
+        total = ln.line_total if ln.line_total is not None else ln.quantity * ln.unit_price
+        if abs(total) >= MAX_AMOUNT or ln.quantity * ln.unit_price >= MAX_AMOUNT:
+            raise InvoiceRuleError(f"Line {number}: line total is too large")
+    if invoice_date and due_date and due_date < invoice_date:
+        raise InvoiceRuleError("The due date cannot be before the invoice date")
 
 
 def _replace_lines(db: Session, inv: Invoice, lines: list[LineIn]) -> None:
@@ -302,6 +399,20 @@ def create_from_document(db: Session, ctx: OrgContext, document_id: uuid.UUID) -
         m.sku_or_code.upper(): m.id
         for m in db.scalars(select(Material).where(Material.organization_id == ctx.organization_id))
     }
+    raw_lines = data.get("line_items") or []
+    if not raw_lines:
+        raise InvoiceRuleError("The extraction has no line items; correct it in review first")
+    incomplete = [
+        str(n)
+        for n, li in enumerate(raw_lines, start=1)
+        if li.get("quantity") in (None, "") or li.get("unit_price") in (None, "")
+    ]
+    if incomplete:
+        # Never default a missing price or quantity to zero (INV-16).
+        raise InvoiceRuleError(
+            f"Line(s) {', '.join(incomplete)} have no quantity or unit price; correct the "
+            "extraction in review first"
+        )
     lines = [
         LineIn(
             description=li.get("description") or "(no description)",
@@ -311,7 +422,7 @@ def create_from_document(db: Session, ctx: OrgContext, document_id: uuid.UUID) -
             line_total=_dec(li.get("line_total")),
             material_id=materials.get((li.get("material_code") or "").upper()),
         )
-        for li in data.get("line_items") or []
+        for li in raw_lines
     ]
     header = HeaderIn(
         invoice_number=str(data["invoice_number"]),
@@ -338,8 +449,34 @@ def _date(value: Any) -> date | None:
     return date.fromisoformat(str(value)) if value else None
 
 
-def create_manual(db: Session, ctx: OrgContext, header: HeaderIn, lines: list[LineIn]) -> Invoice:
-    inv = _write(db, ctx, ctx.organization_id, header, lines, None, ctx.user_id)
+def create_manual(
+    db: Session,
+    ctx: OrgContext,
+    header: HeaderIn,
+    lines: list[LineIn],
+    source_document_id: uuid.UUID | None = None,
+) -> Invoice:
+    """Keyed-in invoice. It may be linked to an uploaded invoice document whose
+    extraction could not produce an invoice (INV-04); one invoice per document."""
+    doc = None
+    if source_document_id is not None:
+        doc = documents.get_visible(db, ctx, source_document_id, for_update=True)
+        if doc.document_type is not DocumentType.INVOICE:
+            raise InvoiceRuleError("Only invoice documents can be linked to an invoice")
+        existing = db.scalar(
+            select(Invoice.id).where(
+                Invoice.organization_id == ctx.organization_id,
+                Invoice.source_document_id == doc.id,
+            )
+        )
+        if existing:
+            raise ConflictError(
+                "An invoice already exists for this document",
+                details={"invoice_id": str(existing)},
+            )
+    inv = _write(db, ctx, ctx.organization_id, header, lines, doc.id if doc else None, ctx.user_id)
+    if doc is not None:
+        doc.related_entity_type, doc.related_entity_id = "invoice", inv.id
     match(db, ctx, inv)
     return inv
 
@@ -367,7 +504,10 @@ def _policy(org: Organization) -> engine.Policy:
 def _previously_billed(
     db: Session, inv: Invoice, po: PurchaseOrder
 ) -> tuple[dict[uuid.UUID, Decimal], dict[uuid.UUID, list[str]]]:
-    """Quantity billed per PO line on *earlier* active invoices (by receipt order)."""
+    """Quantity billed per PO line on other invoices that come "before" this one:
+    every approved/exported invoice (a committed claim, whenever it arrived) and every
+    open invoice received earlier. Changes to an earlier invoice re-match the later
+    ones (INV-02), so whichever invoice pushes the total over the limit is flagged."""
     rows = db.execute(
         select(InvoiceLine.purchase_order_line_id, InvoiceLine.quantity, Invoice.id)
         .join(Invoice, Invoice.id == InvoiceLine.invoice_id)
@@ -377,6 +517,7 @@ def _previously_billed(
             Invoice.id != inv.id,
             Invoice.status.in_(BILLABLE_STATUSES),
             or_(
+                Invoice.status.in_(COMMITTED_STATUSES),
                 Invoice.received_at < inv.received_at,
                 and_(Invoice.received_at == inv.received_at, Invoice.created_at < inv.created_at),
             ),
@@ -393,9 +534,30 @@ def _previously_billed(
     return qty, ids
 
 
+def accepted_for_billing(db: Session, po: PurchaseOrder) -> dict[uuid.UUID, Decimal]:
+    """Accepted quantity per PO line that supports billing: confirmed deliveries only.
+
+    A disputed delivery still counts as physically received for the PO's receiving
+    status (A-09), but it does not support an invoice until the dispute is settled
+    (INV-06, D-84)."""
+    rows = db.execute(
+        select(DeliveryLine.purchase_order_line_id, DeliveryLine.quantity_accepted)
+        .join(DeliveryRecord, DeliveryRecord.id == DeliveryLine.delivery_record_id)
+        .where(
+            DeliveryRecord.organization_id == po.organization_id,
+            DeliveryRecord.purchase_order_id == po.id,
+            DeliveryRecord.status == DeliveryStatus.CONFIRMED,
+        )
+    ).all()
+    accepted: dict[uuid.UUID, Decimal] = defaultdict(lambda: ZERO)
+    for line_id, qty in rows:
+        accepted[line_id] += qty
+    return accepted
+
+
 def _po_facts(db: Session, inv: Invoice, po: PurchaseOrder) -> engine.POFacts:
     lines = po_service.lines_of(db, po)
-    receipts = po_service.receipts_for(db, po, lines)
+    receipts = accepted_for_billing(db, po)
     billed, billed_ids = _previously_billed(db, inv, po)
     return engine.POFacts(
         id=po.id,
@@ -415,7 +577,7 @@ def _po_facts(db: Session, inv: Invoice, po: PurchaseOrder) -> engine.POFacts:
                 unit_price=pl.unit_price,
                 quantity_ordered=pl.quantity_ordered,
                 quantity_cancelled=pl.quantity_cancelled,
-                accepted=receipts[pl.id].accepted,
+                accepted=receipts[pl.id],
                 previously_billed=billed[pl.id],
                 billed_by_invoice_ids=tuple(billed_ids[pl.id]),
             )
@@ -425,31 +587,63 @@ def _po_facts(db: Session, inv: Invoice, po: PurchaseOrder) -> engine.POFacts:
 
 
 def _duplicates(db: Session, inv: Invoice) -> list[engine.DuplicateCandidate]:
-    if inv.vendor_id is None:
-        return []
+    """Same vendor (or, when the vendor is unknown, the same extracted vendor name) and
+    the same invoice number after normalization (INV-18). Numbers are compared with
+    the current normalization rule, so rows stored under an older rule still match."""
+    stmt = select(Invoice).where(
+        Invoice.organization_id == inv.organization_id,
+        Invoice.id != inv.id,
+        Invoice.status.notin_([InvoiceStatus.REJECTED, InvoiceStatus.VOID]),
+    )
+    if inv.vendor_id is not None:
+        stmt = stmt.where(Invoice.vendor_id == inv.vendor_id)
+        same_vendor = None
+    else:
+        same_vendor = _norm_vendor(inv.vendor_name_extracted)
+        if not same_vendor:
+            return []
+        stmt = stmt.where(Invoice.vendor_name_extracted.is_not(None))
+    number = engine.normalize_invoice_number(inv.invoice_number)
     return [
         engine.DuplicateCandidate(o.id, o.invoice_number, o.total_amount, o.status.value)
-        for o in db.scalars(
-            select(Invoice).where(
-                Invoice.organization_id == inv.organization_id,
-                Invoice.id != inv.id,
-                Invoice.vendor_id == inv.vendor_id,
-                Invoice.invoice_number_normalized == inv.invoice_number_normalized,
-                Invoice.status.notin_([InvoiceStatus.REJECTED, InvoiceStatus.VOID]),
-            )
-        )
+        for o in db.scalars(stmt.order_by(Invoice.received_at, Invoice.created_at))
+        if engine.normalize_invoice_number(o.invoice_number) == number
+        and (same_vendor is None or _norm_vendor(o.vendor_name_extracted) == same_vendor)
     ]
 
 
-def match(db: Session, ctx: OrgContext | None, inv: Invoice) -> InvoiceMatch:
-    if inv.status not in EDITABLE_STATUSES:
-        raise ConflictError(f"A {inv.status.value} invoice cannot be re-matched")
+def _vendor_status(db: Session, inv: Invoice) -> str | None:
+    if inv.vendor_id is None:
+        return None
+    status = db.scalar(
+        select(Vendor.status).where(
+            Vendor.organization_id == inv.organization_id, Vendor.id == inv.vendor_id
+        )
+    )
+    return status.value if status is not None else None
+
+
+@dataclass
+class _Evaluation:
+    result: engine.MatchResult
+    policy: engine.Policy
+    po: PurchaseOrder | None
+    lines: list[InvoiceLine]
+
+
+def _evaluate(db: Session, inv: Invoice, *, lock: bool) -> _Evaluation:
+    """Gather the facts and run the pure engine (no writes)."""
     org = db.get_one(Organization, inv.organization_id)
     policy = _policy(org)
     po = None
     if inv.purchase_order_id:
-        po = db.get_one(PurchaseOrder, inv.purchase_order_id)
-        inv.project_id = po.project_id
+        po = (
+            lock_po(db, inv.organization_id, inv.purchase_order_id)
+            if lock
+            else db.get(PurchaseOrder, inv.purchase_order_id)
+        )
+        if po is None:
+            raise NotFoundError("Purchase order not found")
     lines = lines_of(db, inv)
     facts = engine.InvoiceFacts(
         vendor_id=inv.vendor_id,
@@ -476,10 +670,34 @@ def match(db: Session, ctx: OrgContext | None, inv: Invoice) -> InvoiceMatch:
             )
             for ln in lines
         ),
+        vendor_status=_vendor_status(db, inv),
     )
     result = engine.evaluate(
         facts, _po_facts(db, inv, po) if po else None, policy, _duplicates(db, inv)
     )
+    return _Evaluation(result, policy, po, lines)
+
+
+def unresolved_findings(db: Session, inv: Invoice) -> list[engine.Finding]:
+    """Blocking findings if matching ran *now*, minus those already accepted by an
+    authorized person. Used to re-validate at approval time (INV-03); writes nothing."""
+    result = _evaluate(db, inv, lock=False).result
+    accepted = exceptions.accepted_fingerprints(db, inv.organization_id, "invoice", inv.id)
+    return [f for f in result.blocking_findings if f.fingerprint not in accepted]
+
+
+def match(db: Session, ctx: OrgContext | None, inv: Invoice) -> InvoiceMatch:
+    if inv.status not in EDITABLE_STATUSES:
+        raise ConflictError(f"A {inv.status.value} invoice cannot be re-matched")
+    evaluation = _evaluate(db, inv, lock=True)  # PO row lock held until commit (INV-01)
+    result, policy, po, lines = (
+        evaluation.result,
+        evaluation.policy,
+        evaluation.po,
+        evaluation.lines,
+    )
+    if po is not None:
+        inv.project_id = po.project_id
     # Persist the mapping the engine applied, so the user sees (and can change) it.
     by_id = {ln.id: ln for ln in lines}
     for lr in result.line_results:
@@ -575,6 +793,22 @@ def match(db: Session, ctx: OrgContext | None, inv: Invoice) -> InvoiceMatch:
 # --- Corrections and decisions ----------------------------------------------------------------
 
 
+def _line_snapshot(db: Session, inv: Invoice) -> list[dict[str, Any]]:
+    return [
+        {
+            "line_number": ln.line_number,
+            "description": ln.description,
+            "quantity": ln.quantity,
+            "unit_of_measure": ln.unit_of_measure,
+            "unit_price": ln.unit_price,
+            "line_total": ln.line_total,
+            "purchase_order_line_id": ln.purchase_order_line_id,
+            "material_id": ln.material_id,
+        }
+        for ln in lines_of(db, inv)
+    ]
+
+
 def update(
     db: Session,
     ctx: OrgContext,
@@ -583,19 +817,20 @@ def update(
     changes: dict[str, Any],
     lines: list[LineIn] | None,
 ) -> None:
+    """Authorized correction of header fields and/or lines (INV-08).
+
+    ``purchase_order_id``/``vendor_id``/``project_id`` may be set to ``None`` to clear
+    them. The caller must hold the PO lock(s) (``lock_invoice``)."""
     check_version(inv.version, version)
     if inv.status not in EDITABLE_STATUSES:
         raise ConflictError(
             f"A {inv.status.value} invoice cannot be edited; use a controlled revision instead"
         )
-    before = {k: getattr(inv, k) for k in changes}
+    before: dict[str, Any] = {k: getattr(inv, k) for k in changes}
+    old_po_id = inv.purchase_order_id
+    po_changed = "purchase_order_id" in changes and changes["purchase_order_id"] != old_po_id
     if changes.get("purchase_order_id"):
-        po = db.scalars(
-            select(PurchaseOrder).where(
-                PurchaseOrder.organization_id == ctx.organization_id,
-                PurchaseOrder.id == changes["purchase_order_id"],
-            )
-        ).one_or_none()
+        po = lock_po(db, ctx.organization_id, changes["purchase_order_id"])
         if po is None:
             raise NotFoundError("Purchase order not found")
     if changes.get("project_id") and (
@@ -616,6 +851,32 @@ def update(
         ).one_or_none()
         if vendor is None:
             raise NotFoundError("Vendor not found")
+    if "currency" in changes:
+        check_currency(db, ctx.organization_id, changes["currency"])
+    current_lines = (
+        lines
+        if lines is not None
+        else [
+            LineIn(
+                description=ln.description,
+                quantity=ln.quantity,
+                unit_price=ln.unit_price,
+                line_total=ln.line_total,
+            )
+            for ln in lines_of(db, inv)
+        ]
+    )
+    validate_values(
+        current_lines,
+        total_amount=changes.get("total_amount", inv.total_amount),
+        other_amounts=tuple(
+            changes.get(k, getattr(inv, k))
+            for k in ("subtotal", "tax_amount", "shipping_amount", "discount_amount")
+        ),
+        invoice_date=changes.get("invoice_date", inv.invoice_date),
+        due_date=changes.get("due_date", inv.due_date),
+    )
+    lines_before = _line_snapshot(db, inv) if lines is not None or po_changed else None
     for key, value in changes.items():
         setattr(inv, key, value)
     if "invoice_number" in changes:
@@ -626,7 +887,17 @@ def update(
         _replace_lines(db, inv, lines)
         if "subtotal" not in changes:
             inv.subtotal = quantize_amount(sum((ln.line_total for ln in lines_of(db, inv)), ZERO))
+    elif po_changed:
+        # Line links to the old PO's lines are meaningless on another PO (or none).
+        for ln in lines_of(db, inv):
+            ln.purchase_order_line_id = None
+    if po_changed:
+        inv.non_po_confirmed = False  # a non-PO confirmation does not carry over
     db.flush()
+    after: dict[str, Any] = {**changes, "lines_replaced": lines is not None}
+    if lines_before is not None:
+        before["lines"] = lines_before
+        after["lines"] = _line_snapshot(db, inv)
     record_audit(
         db,
         ctx=ctx,
@@ -634,13 +905,71 @@ def update(
         entity_type="invoice",
         entity_id=inv.id,
         before=before,
-        after={**changes, "lines_replaced": lines is not None},
+        after=after,
     )
     # Approvals given on the old data must not carry over to corrected data.
     approvals.cancel_active(
         db, ctx, inv.organization_id, ApprovalEntity.INVOICE, inv.id, "Invoice data corrected"
     )
     match(db, ctx, inv)  # every authorized correction triggers re-validation
+    # Billed quantities on the PO(s) may have changed: re-check the other open
+    # invoices there, so cumulative over-billing cannot hide behind order (INV-02).
+    for po_id in {old_po_id, inv.purchase_order_id}:
+        if po_id:
+            rematch_open_invoices(db, ctx, inv.organization_id, po_id, exclude=inv.id)
+
+
+def rematch_open_invoices(
+    db: Session,
+    ctx: OrgContext | None,
+    org_id: uuid.UUID,
+    po_id: uuid.UUID,
+    *,
+    exclude: uuid.UUID | None = None,
+) -> list[Invoice]:
+    """Re-run matching for every editable invoice on a PO (caller holds the PO lock).
+
+    ``match`` cancels the active approval of any invoice that now has a blocking
+    finding. Invoices are processed in receipt order, so each sees the earlier ones."""
+    lock_po(db, org_id, po_id)
+    stmt = (
+        select(Invoice)
+        .where(
+            Invoice.organization_id == org_id,
+            Invoice.purchase_order_id == po_id,
+            Invoice.status.in_(EDITABLE_STATUSES),
+        )
+        .order_by(Invoice.received_at, Invoice.created_at)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if exclude is not None:
+        stmt = stmt.where(Invoice.id != exclude)
+    affected = list(db.scalars(stmt))
+    for other in affected:
+        match(db, ctx, other)
+    db.flush()
+    return affected
+
+
+def after_receipt_changed(
+    db: Session, ctx: OrgContext, purchase_order_id: uuid.UUID, reason: str
+) -> None:
+    """Hook for receiving: a delivery was reversed or disputed (INV-03, decision 9).
+
+    Re-matches the PO's open invoices against the new accepted quantities; any whose
+    approval is now unsupported gets it cancelled by ``match``."""
+    affected = rematch_open_invoices(db, ctx, ctx.organization_id, purchase_order_id)
+    if affected:
+        record_audit(
+            db,
+            ctx=ctx,
+            action="invoice.rematched_after_receipt_change",
+            entity_type="purchase_order",
+            entity_id=purchase_order_id,
+            after={"invoice_ids": [i.id for i in affected]},
+            reason=reason,
+        )
 
 
 def reject(
@@ -678,6 +1007,10 @@ def reject(
         after={"status": inv.status, "duplicate_of": duplicate_of},
         reason=reason,
     )
+    db.flush()
+    if inv.purchase_order_id:
+        # Its quantities no longer count as billed: later invoices may now be clean.
+        rematch_open_invoices(db, ctx, inv.organization_id, inv.purchase_order_id)
 
 
 def after_exception_resolved(
@@ -686,7 +1019,7 @@ def after_exception_resolved(
     """Apply the consequence of a resolution to the invoice, then re-evaluate."""
     if resolution["entity_type"] != "invoice":
         return
-    inv = load_invoice(db, ctx, resolution["entity_id"], for_update=True)
+    inv = lock_invoice(db, ctx, resolution["entity_id"])
     if inv.status not in EDITABLE_STATUSES:
         return
     code = resolution["code"]
@@ -718,7 +1051,8 @@ def after_exception_resolved(
 
 
 def invoice_editors(db: Session, inv: Invoice) -> set[uuid.UUID]:
-    """People who created or changed this invoice's data may not approve it (§5.7)."""
+    """People who created or changed this invoice's data, or confirmed it as non-PO,
+    may not approve it (§5.7, decision 3)."""
     ids: set[uuid.UUID] = {u for u in [inv.created_by_user_id] if u}
     ids |= {
         a
@@ -726,7 +1060,10 @@ def invoice_editors(db: Session, inv: Invoice) -> set[uuid.UUID]:
             select(AuditLog.actor_id).where(
                 AuditLog.organization_id == inv.organization_id,
                 AuditLog.entity_id == inv.id,
-                AuditLog.action.in_(["invoice.created", "invoice.corrected"]),
+                # Whoever waived the PO requirement may not also approve (APR-05).
+                AuditLog.action.in_(
+                    ["invoice.created", "invoice.corrected", "invoice.non_po_confirmed"]
+                ),
             )
         )
         if a
@@ -771,6 +1108,17 @@ def _on_approved(
     db: Session, ctx: OrgContext, request: ApprovalRequest, comment: str | None
 ) -> None:
     inv = _invoice_for(db, request)
+    # Facts may have changed since the request opened (e.g. a delivery was reversed):
+    # the final approval re-validates against current data (INV-03, decision 9).
+    if inv.status in EDITABLE_STATUSES:
+        problems = unresolved_findings(db, inv)
+        if problems:
+            raise ConflictError(
+                "This invoice no longer passes matching ("
+                + "; ".join(sorted({f.title for f in problems}))
+                + "). Re-run matching before approving.",
+                details={"findings": sorted({f.type for f in problems})},
+            )
     previous = inv.status
     inv.status = InvoiceStatus.APPROVED
     inv.version += 1

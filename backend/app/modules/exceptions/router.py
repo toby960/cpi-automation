@@ -7,12 +7,12 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import StringConstraints
-from sqlalchemy import select
+from sqlalchemy import Select, case, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.money import AmountField
-from app.core.pagination import Page, PageParams, apply_sort, page_params, paginate
+from app.core.pagination import InvalidSortError, Page, PageParams, page_params, paginate
 from app.core.permissions import Permission
 from app.core.schemas import RequestModel, ResponseModel
 from app.core.tenancy import OrgContext
@@ -75,6 +75,9 @@ class ExceptionOut(ResponseModel):
     resolved_at: datetime | None
     created_at: datetime
     allowed_resolutions: list[str]
+    # False for internal problems (e.g. cancelled PO, missing receiving record) that a
+    # supplier cannot fix; the UI should not offer "Contact supplier" then (INV-22).
+    supplier_contact_allowed: bool
 
 
 def _allowed(exc: WorkException, ctx: OrgContext) -> list[str]:
@@ -148,9 +151,39 @@ def present(db: Session, ctx: OrgContext, items: list[WorkException]) -> list[Ex
             assigned_to_name=users.get(e.assigned_to_user_id) if e.assigned_to_user_id else None,
             overdue=bool(e.due_at and e.status in OPEN_STATUSES and e.due_at < now),
             allowed_resolutions=_allowed(e, ctx),
+            supplier_contact_allowed=service.supplier_contact_allowed(e),
         )
         for e in items
     ]
+
+
+# Severity is stored as text; sort it by rank, not alphabetically (INV-10).
+_SEVERITY_RANK = case(
+    {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4},
+    value=WorkException.severity,
+    else_=-1,
+)
+_SORTS: dict[str, Any] = {
+    "created_at": WorkException.created_at,
+    "due_at": WorkException.due_at,
+    "amount_at_risk": WorkException.amount_at_risk,
+    "severity": _SEVERITY_RANK,
+}
+
+
+def _sorted(stmt: Select[Any], sort: str | None) -> Select[Any]:
+    """Allowlisted sort with empty values always last (e.g. "largest amount first")."""
+    default = (WorkException.created_at.desc(), WorkException.id)
+    if not sort:
+        return stmt.order_by(*default)
+    key = sort.lstrip("-")
+    column = _SORTS.get(key)
+    if column is None:
+        raise InvalidSortError(
+            f"Unsupported sort field '{key}'", details={"allowed": sorted(_SORTS)}
+        )
+    ordered = column.desc() if sort.startswith("-") else column.asc()
+    return stmt.order_by(ordered.nulls_last(), *default)
 
 
 @router.get("", response_model=Page[ExceptionOut])
@@ -195,17 +228,7 @@ def list_exceptions(
         stmt = stmt.where(
             WorkException.created_at <= datetime.now(UTC) - timedelta(days=older_than_days)
         )
-    stmt = apply_sort(
-        stmt,
-        params.sort,
-        {
-            "created_at": WorkException.created_at,
-            "due_at": WorkException.due_at,
-            "amount_at_risk": WorkException.amount_at_risk,
-            "severity": WorkException.severity,
-        },
-        [WorkException.created_at.desc(), WorkException.id],
-    )
+    stmt = _sorted(stmt, params.sort)
     items, total = paginate(db, stmt, params)
     return Page(
         items=present(db, ctx, items), total=total, limit=params.limit, offset=params.offset
@@ -268,7 +291,13 @@ class SupplierMessage(RequestModel):
             strip_whitespace=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
         ),
     ]
-    subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=300)]
+    # Single line only: CR/LF in a subject is an email header-injection attempt (INV-22).
+    subject: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=3, max_length=300, pattern=r"^[^\r\n\x00]+$"
+        ),
+    ]
     body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=5000)]
 
 
@@ -294,6 +323,7 @@ def supplier_message_draft(
     exception_id: uuid.UUID, ctx: CanResolve, db: DbSession
 ) -> SupplierDraftOut:
     exc = service.load(db, ctx, exception_id)
+    service.ensure_supplier_contact_allowed(exc)
     d = service.supplier_draft(db, exc)
     return SupplierDraftOut(
         recipient=d.recipient,
@@ -308,6 +338,7 @@ def contact_supplier(
     exception_id: uuid.UUID, body: SupplierMessage, ctx: CanResolve, db: DbSession
 ) -> ExceptionOut:
     exc = service.load(db, ctx, exception_id, for_update=True)
+    service.ensure_supplier_contact_allowed(exc)
     service.contact_supplier(db, ctx, exc, body.recipient, body.subject, body.body)
     db.commit()
     return present(db, ctx, [exc])[0]

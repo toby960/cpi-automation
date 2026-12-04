@@ -15,6 +15,10 @@ from pydantic import BeforeValidator, PlainSerializer
 
 AMOUNT_PLACES = Decimal("0.01")
 UNIT_PLACES = Decimal("0.0001")
+# Largest magnitudes the columns can hold: NUMERIC(18,2) and NUMERIC(18,4). Values at or
+# above these are refused as validation errors instead of failing in the database.
+AMOUNT_LIMIT = Decimal(10) ** 16
+UNIT_LIMIT = Decimal(10) ** 14
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 
 
@@ -70,12 +74,26 @@ def require_same_currency(*codes: str) -> str:
     return codes[0]
 
 
+def _bounded(value: object, limit: Decimal) -> Decimal:
+    result = to_decimal(value)
+    # Check before quantizing: quantize() itself fails on very large exponents ("1e40").
+    if abs(result) >= limit:
+        raise MoneyError(f"Value is too large (must be less than {limit:,.0f} in magnitude)")
+    return result
+
+
 def _validate_amount(value: object) -> Decimal:
-    return quantize_amount(to_decimal(value))
+    result = quantize_amount(_bounded(value, AMOUNT_LIMIT))
+    if abs(result) >= AMOUNT_LIMIT:  # rounding up to the limit
+        raise MoneyError("Value is too large")
+    return result
 
 
 def _validate_unit(value: object) -> Decimal:
-    return quantize_unit(to_decimal(value))
+    result = quantize_unit(_bounded(value, UNIT_LIMIT))
+    if abs(result) >= UNIT_LIMIT:
+        raise MoneyError("Value is too large")
+    return result
 
 
 def _serialize(value: Decimal) -> str:

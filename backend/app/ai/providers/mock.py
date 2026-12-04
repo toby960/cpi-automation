@@ -20,7 +20,7 @@ FOUND_CONFIDENCE = 0.97
 _LABELS: dict[str, tuple[str, ...]] = {
     "vendor_name": ("vendor", "supplier", "from"),
     "vendor_address": ("vendor address", "remit to"),
-    "invoice_number": ("invoice number", "invoice no", "invoice #"),
+    "invoice_number": ("invoice number", "invoice no", "invoice #", "invoice nr"),
     "invoice_date": ("invoice date",),
     "due_date": ("due date",),
     "purchase_order_number": ("po number", "purchase order", "po #", "po"),
@@ -39,7 +39,9 @@ _LABELS: dict[str, tuple[str, ...]] = {
     "tax_amount": ("tax", "sales tax"),
     "shipping_amount": ("shipping", "freight"),
     "discount_amount": ("discount",),
-    "total_amount": ("total", "total due", "amount due"),
+    # "Amount due" is net of deposits/retainage/payments; it is not the invoice total
+    # and is deliberately not read as one (INV-12).
+    "total_amount": ("total", "invoice total", "total due"),
 }
 
 _FIELDS_BY_TYPE: dict[DocumentType, tuple[str, ...]] = {
@@ -92,8 +94,46 @@ _FIELDS_BY_TYPE: dict[DocumentType, tuple[str, ...]] = {
 _MONEY_FIELDS = {"subtotal", "tax_amount", "shipping_amount", "discount_amount", "total_amount"}
 
 
+_AMBIGUOUS_CONFIDENCE = 0.5
+
+
 def _clean_number(value: str) -> str:
-    return value.replace("$", "").replace(",", "").strip()
+    return parse_number(value)[0] or ""
+
+
+def parse_number(value: str) -> tuple[str | None, str | None]:
+    """Locale-aware amount parsing: (decimal string or None, warning or None).
+
+    '12,000.00' and '12.000,00' both mean 12000.00; '12 000.00' too; '1,500' is read
+    as US thousands. A lone dot followed by exactly three digits ('12.000') is
+    ambiguous: it is kept as a decimal and reported, so the field goes to review
+    instead of being trusted (a thousand-fold error must never pass silently)."""
+    text = value.strip()
+    negative = text.startswith("(") and text.endswith(")")
+    text = re.sub(r"(?i)\b[A-Z]{3}\b|[$€£¥\s'()]", "", text)
+    if text.startswith("-"):
+        negative, text = True, text[1:]
+    if text.endswith("%") or not text or not re.fullmatch(r"[\d.,]+", text):
+        return None, f"'{value.strip()}' is not an amount"
+    warning = None
+    if "," in text and "." in text:
+        decimal_sep = "," if text.rfind(",") > text.rfind(".") else "."
+        thousands = "." if decimal_sep == "," else ","
+        text = text.replace(thousands, "").replace(decimal_sep, ".")
+    elif "," in text or "." in text:
+        sep = "," if "," in text else "."
+        groups = text.split(sep)
+        if len(groups) > 2:
+            text = text.replace(sep, "")  # 1,000,000 or 1.000.000: thousands separators
+        elif len(groups[1]) == 3 and sep == ",":
+            text = text.replace(",", "")  # '1,500': US thousands (organization locale)
+        elif len(groups[1]) == 3:
+            warning = f"'{value.strip()}' is ambiguous (thousands or decimal separator)"
+        else:
+            text = text.replace(",", ".")
+    if text.count(".") > 1 or text in (".", ""):
+        return None, f"'{value.strip()}' is not an amount"
+    return ("-" if negative else "") + text, warning
 
 
 class MockLLMProvider:
@@ -105,14 +145,21 @@ class MockLLMProvider:
         text = request.text or ""
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         values: dict[str, str] = {}
+        warnings: list[str] = []
+        conflicting: set[str] = set()
         for line in lines:
             if ":" not in line:
                 continue
             label, _, value = line.partition(":")
-            key = label.strip().lower()
+            key = " ".join(label.strip().lower().rstrip(".").split())
             for field, labels in _LABELS.items():
-                if key in labels and field not in values and value.strip():
-                    values[field] = value.strip()
+                if key in labels and value.strip():
+                    if field not in values:
+                        values[field] = value.strip()
+                    elif values[field] != value.strip() and field not in conflicting:
+                        # First match is kept, but never silently (INV-12).
+                        conflicting.add(field)
+                        warnings.append(f"{field} appears more than once with different values")
 
         data: dict[str, Any] = {"document_type": request.document_type.value}
         confidence: dict[str, float] = {}
@@ -122,14 +169,24 @@ class MockLLMProvider:
                 data[field] = None
                 confidence[field] = 0.0
                 continue
+            score = _AMBIGUOUS_CONFIDENCE if field in conflicting else FOUND_CONFIDENCE
             if field in _MONEY_FIELDS:
-                raw = _clean_number(raw)
+                number, problem = parse_number(raw)
+                if problem:
+                    warnings.append(f"{field}: {problem}")
+                    score = min(score, _AMBIGUOUS_CONFIDENCE)
+                if number is None:
+                    data[field], confidence[field] = None, 0.0
+                    continue
+                raw = number
+            if field == "currency":
+                raw = raw.upper()
             if field == "delivery_days":
                 digits = re.sub(r"\D", "", raw)
                 data[field] = int(digits) if digits else None
             else:
                 data[field] = raw
-            confidence[field] = FOUND_CONFIDENCE
+            confidence[field] = score
 
         items: list[dict[str, Any]] = []
         for line in lines:
@@ -160,7 +217,7 @@ class MockLLMProvider:
         data["line_items"] = items
         confidence["line_items"] = FOUND_CONFIDENCE if items else 0.0
         data["confidence"] = confidence
-        data["warnings"] = [] if lines else ["No readable text found in the document"]
+        data["warnings"] = warnings if lines else ["No readable text found in the document"]
         return ProviderResult(provider=self.name, model="mock-deterministic-v1", raw=data)
 
 

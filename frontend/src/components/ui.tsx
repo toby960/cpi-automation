@@ -1,16 +1,56 @@
-import type { ReactNode } from 'react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router'
 
 import { ApiError } from '../lib/api/client'
 import { humanize } from '../lib/formatting/format'
+import { errorMessage, isRetryable } from '../lib/api/errors'
+import { usePageTitle } from './usePageTitle'
 
 export function PageHeader({ title, actions, subtitle }: { title: string; subtitle?: ReactNode; actions?: ReactNode }) {
+  usePageTitle(title)
   return (
     <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h1 className="text-2xl font-semibold">{title}</h1>
+      <div className="min-w-0">
+        <h1 className="text-2xl font-semibold break-words">{title}</h1>
         {subtitle && <div className="mt-1 text-slate-600">{subtitle}</div>}
       </div>
-      {actions && <div className="flex gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
+    </div>
+  )
+}
+
+/** "← Back" link with a touch-sized hit area. */
+export function BackLink({ to, children }: { to: string; children: ReactNode }) {
+  return (
+    <Link to={to} className="inline-flex min-h-11 items-center text-sm text-blue-800 underline md:min-h-0">
+      ← {children}
+    </Link>
+  )
+}
+
+/**
+ * Horizontal scroll container for wide tables (UI-02/UI-11): the page itself never scrolls
+ * sideways; the table does, is keyboard-scrollable, and a hint appears when columns are hidden.
+ */
+export function TableScroll({ children, label, className = '' }: { children: ReactNode; label: string; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const check = () => setOverflowing(el.scrollWidth > el.clientWidth + 1)
+    check()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(check)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <div ref={ref} role="group" aria-label={label} tabIndex={overflowing ? 0 : undefined} className="relative max-w-full overflow-x-auto">
+        {children}
+      </div>
+      {overflowing && <p className="mt-1 text-xs text-slate-500">Scroll sideways to see all columns →</p>}
     </div>
   )
 }
@@ -24,16 +64,18 @@ export function Loading({ label = 'Loading…' }: { label?: string }) {
 }
 
 export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
-  const message = error instanceof ApiError ? error.message : 'Something went wrong.'
+  const message = errorMessage(error)
   const requestId = error instanceof ApiError ? error.requestId : null
+  // Retrying a permanent error (not found, forbidden, invalid) cannot help, so no button then.
+  const retry = onRetry && isRetryable(error)
   return (
     <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
       <p>{message}</p>
       {requestId && <p className="mt-1 text-xs text-red-700">Reference: {requestId}</p>}
-      {onRetry && (
-        <button type="button" className="mt-2 underline" onClick={onRetry}>
-          Retry
-        </button>
+      {retry && (
+        <Button variant="secondary" className="mt-2" onClick={onRetry}>
+          Try again
+        </Button>
       )}
     </div>
   )
@@ -84,7 +126,7 @@ export function Button({
     <button
       type="button"
       {...props}
-      className={`rounded px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${styles} ${props.className ?? ''}`}
+      className={`min-h-11 rounded px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 md:min-h-0 ${styles} ${props.className ?? ''}`}
     >
       {children}
     </button>
@@ -135,8 +177,8 @@ export function DefinitionList({ items }: { items: [string, ReactNode][] }) {
 
 export function Card({ title, children, actions }: { title: string; children: ReactNode; actions?: ReactNode }) {
   return (
-    <section className="rounded-lg border border-slate-200 bg-white p-4" aria-label={title}>
-      <div className="mb-3 flex items-center justify-between gap-2">
+    <section className="min-w-0 rounded-lg border border-slate-200 bg-white p-4" aria-label={title}>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold">{title}</h2>
         {actions}
       </div>

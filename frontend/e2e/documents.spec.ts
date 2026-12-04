@@ -46,12 +46,14 @@ test('AP specialist corrects a missing invoice number and accepts the extraction
   await expect(page.getByLabel(/^Total/)).toHaveValue('12000.00')
 
   await page.getByLabel(/^Invoice number/).fill('INV-2026-1048')
-  page.once('dialog', (d) => d.accept())
   await page.getByRole('button', { name: 'Accept extraction' }).click()
+  await page.getByTestId('confirm-dialog-confirm').click() // in-app confirmation dialog (UI-07)
 
   await expect(page.getByText('Confirmed by a reviewer')).toBeVisible()
   await expect(page.getByText('Completed', { exact: true })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Accept extraction' })).toHaveCount(0)
+  // INV-04: an accepted document without an invoice can still be re-reviewed (can_rereview),
+  // and the invoice can now be created from it.
+  await expect(page.getByRole('button', { name: 'Create invoice' })).toBeVisible()
 })
 
 test('scenario 10: instructions inside an invoice are flagged and change nothing', async ({ page }) => {

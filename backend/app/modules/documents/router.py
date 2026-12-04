@@ -87,6 +87,9 @@ class DocumentOut(ResponseModel):
     processing_status: ProcessingStatus
     last_error_safe: str | None
     uploaded_by_user_id: uuid.UUID | None
+    # What was created from this document (e.g. "invoice" + its id); null if nothing yet.
+    related_entity_type: str | None
+    related_entity_id: uuid.UUID | None
     created_at: datetime
     updated_at: datetime
 
@@ -95,6 +98,8 @@ class DocumentDetailOut(DocumentOut):
     latest_extraction: ExtractionOut | None
     active_job: JobOut | None
     source_text: str | None
+    # True when the document may be reviewed again / re-processed (INV-04).
+    can_rereview: bool
 
 
 class UploadOut(BaseModel):
@@ -187,6 +192,9 @@ def _detail(db: Session, doc: Document) -> DocumentDetailOut:
         latest_extraction=ExtractionOut.model_validate(latest) if latest else None,
         active_job=JobOut.model_validate(job) if job else None,
         source_text=latest.source_text if latest else None,
+        can_rereview=not service.is_locked(doc)
+        and doc.processing_status
+        in (ProcessingStatus.COMPLETED, ProcessingStatus.EXTRACTED, ProcessingStatus.NEEDS_REVIEW),
     )
 
 

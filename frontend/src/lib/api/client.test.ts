@@ -38,4 +38,17 @@ describe('apiFetch', () => {
     mockFetch(new Response('<html>Bad gateway</html>', { status: 502 }))
     await expect(api.get('/x')).rejects.toMatchObject({ status: 502, code: 'http_error' })
   })
+
+  it('turns a malformed id in a GET path into a plain "not found" (UI-12)', async () => {
+    mockFetch(
+      jsonResponse(422, {
+        error: { code: 'validation_error', message: 'Request validation failed', details: [{ loc: ['path', 'vendor_id'], msg: 'Input should be a valid UUID' }] },
+      }),
+      jsonResponse(422, {
+        error: { code: 'validation_error', message: 'Request validation failed', details: [{ loc: ['body', 'name'], msg: 'Field required' }] },
+      }),
+    )
+    await expect(api.get('/vendors/not-a-uuid')).rejects.toMatchObject({ status: 404, code: 'not_found' })
+    await expect(api.post('/vendors', {})).rejects.toMatchObject({ status: 422 })
+  })
 })

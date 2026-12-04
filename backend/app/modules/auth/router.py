@@ -210,7 +210,7 @@ def create_organization(
     body: CreateOrganizationRequest, auth: CurrentAuth, db: DbSession
 ) -> MeResponse:
     """Signed in: create an organization; you become its owner and it becomes active."""
-    if not get_settings().allow_organization_signup:
+    if not get_settings().organization_signup_enabled:
         raise PermissionDenied("Creating organizations is disabled on this installation")
     org = members.create_organization(
         db,

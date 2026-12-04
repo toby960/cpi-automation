@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
-import { Button, Card, ErrorState, Loading, PageHeader, StatusBadge } from '../../components/ui'
+import { BackLink, Button, Card, ErrorState, Loading, PageHeader, StatusBadge, TableScroll } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
+import { useToast } from '../../components/toastContext'
 import { ApiError, api, apiBlob } from '../../lib/api/client'
 import type { DocumentDetail, Extraction } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
@@ -13,6 +15,7 @@ import {
   HEADER_FIELDS,
   LINE_COLUMNS,
   fieldError,
+  invoiceGaps,
   toApiValue,
 } from './documentFields'
 
@@ -35,16 +38,16 @@ export function DocumentDetailPage() {
   })
   const navigate = useNavigate()
   const canCreateInvoice = usePermission('invoices:manage')
+  const toast = useToast()
   const createInvoice = useMutation({
-    mutationFn: () => api.post<{ id: string }>('/invoices/from-document', { document_id: id }),
-    onSuccess: (inv) => navigate(`/invoices/${inv.id}`),
+    mutationFn: () => api.post<{ id: string; invoice_number: string }>('/invoices/from-document', { document_id: id }),
+    onSuccess: (inv) => {
+      toast(`Invoice ${inv.invoice_number} created and matched.`)
+      navigate(`/invoices/${inv.id}`)
+    },
   })
 
-  const back = (
-    <Link to="/documents" className="text-sm text-blue-800 underline">
-      ← Documents
-    </Link>
-  )
+  const back = <BackLink to="/documents">Documents</BackLink>
   if (doc.isPending) return <Loading />
   if (doc.isError)
     return (
@@ -57,6 +60,7 @@ export function DocumentDetailPage() {
   const d = doc.data
   const ext = d.latest_extraction
   const processing = ACTIVE.has(d.processing_status)
+  const missing = ext ? invoiceGaps(ext.extracted_json) : []
 
   return (
     <div className="space-y-4">
@@ -70,7 +74,7 @@ export function DocumentDetailPage() {
           </span>
         }
         actions={
-          canReview && !processing && d.processing_status !== 'completed' ? (
+          canReview && !processing && (d.processing_status !== 'completed' || d.can_rereview) ? (
             <Button variant="secondary" disabled={reprocess.isPending} onClick={() => reprocess.mutate()}>
               {d.processing_status === 'failed' ? 'Retry extraction' : 'Re-run extraction'}
             </Button>
@@ -78,12 +82,29 @@ export function DocumentDetailPage() {
         }
       />
       {reprocess.isError && <ErrorState error={reprocess.error} />}
-      {canCreateInvoice && d.document_type === 'invoice' && ['completed', 'extracted'].includes(d.processing_status) && (
-        <div className="flex flex-wrap items-center gap-3 rounded border border-blue-200 bg-blue-50 p-3 text-sm">
-          <span>This invoice's extraction is ready. Create the invoice to match it against the PO and deliveries.</span>
-          <Button disabled={createInvoice.isPending} onClick={() => createInvoice.mutate()}>Create invoice</Button>
-          {createInvoice.isError && <ErrorState error={createInvoice.error} />}
-        </div>
+      {d.related_entity_type === 'invoice' && d.related_entity_id ? (
+        <p className="rounded border border-green-300 bg-green-50 p-3 text-sm">
+          An invoice was created from this document. <Link to={`/invoices/${d.related_entity_id}`} className="text-blue-800 underline">Open the invoice</Link>
+        </p>
+      ) : canCreateInvoice && d.document_type === 'invoice' && ['completed', 'extracted'].includes(d.processing_status) && (
+        missing.length === 0 ? (
+          <div className="flex flex-wrap items-center gap-3 rounded border border-blue-200 bg-blue-50 p-3 text-sm">
+            <span>This invoice's extraction is ready. Create the invoice to match it against the PO and deliveries (it uses the saved values, not unsaved edits below).</span>
+            <Button disabled={createInvoice.isPending} onClick={() => createInvoice.mutate()}>Create invoice</Button>
+            {createInvoice.isError && <ErrorState error={createInvoice.error} />}
+          </div>
+        ) : (
+          // INV-04: never offer a button that is bound to fail.
+          <div className="rounded border border-amber-300 bg-amber-50 p-3 text-sm" data-testid="not-creatable">
+            <p>An invoice cannot be created from this extraction: {missing.join(' and ')}.</p>
+            {d.processing_status === 'extracted' || d.can_rereview ? (
+              <p className="mt-1">Correct the fields below and accept the extraction again.</p>
+            ) : null}
+            <p className="mt-1">
+              Or key it in by hand from the original: <Link to={`/invoices/new?document=${d.id}`} className="text-blue-800 underline">Enter invoice manually</Link>.
+            </p>
+          </div>
+        )
       )}
       {d.last_error_safe && (
         <p role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">
@@ -91,11 +112,11 @@ export function DocumentDetailPage() {
         </p>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <Card title="Original document">
           <Preview documentId={d.id} contentType={d.content_type} filename={d.original_filename} />
         </Card>
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           {processing && (
             <Card title="Extraction">
               <p role="status" className="text-slate-700">
@@ -110,7 +131,7 @@ export function DocumentDetailPage() {
               key={ext.id}
               doc={d}
               ext={ext}
-              editable={canReview && REVIEWABLE.has(d.processing_status)}
+              editable={canReview && (REVIEWABLE.has(d.processing_status) || Boolean(d.can_rereview))}
             />
           )}
         </div>
@@ -133,7 +154,12 @@ function Preview({ documentId, contentType, filename }: { documentId: string; co
   }, [url])
 
   if (blob.isPending) return <Loading label="Loading document…" />
-  if (blob.isError) return <ErrorState error={blob.error} onRetry={() => blob.refetch()} />
+  if (blob.isError) {
+    if (blob.error instanceof ApiError && (blob.error.status === 404 || blob.error.status === 410)) {
+      return <p className="rounded border border-amber-300 bg-amber-50 p-3 text-sm">The original file is unavailable (it may not have been stored in this environment). The extracted fields are still shown.</p>
+    }
+    return <ErrorState error={blob.error} onRetry={() => blob.refetch()} />
+  }
   if (!url) return null
   return (
     <div className="space-y-2">
@@ -213,6 +239,8 @@ function ConfidenceTag({ score, critical }: { score: number | undefined; critica
 
 function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Extraction; editable: boolean }) {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const headerFields = HEADER_FIELDS[doc.document_type] ?? []
   const lineColumns = LINE_COLUMNS[doc.document_type] ?? []
   const data = ext.extracted_json ?? {}
@@ -241,8 +269,9 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
         reason: reason.trim() || undefined,
       })
     },
-    onSuccess: (updated) => {
+    onSuccess: (updated, decision) => {
       qc.setQueryData(['documents', 'detail', doc.id], updated)
+      toast(decision === 'accept' ? 'Extraction accepted as reviewed.' : 'Document rejected as unusable.')
       return qc.invalidateQueries({ queryKey: ['documents', 'list'] })
     },
   })
@@ -259,6 +288,8 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
     ...headerFields.map((f) => fieldError(f.kind, header[f.name] ?? '')),
     ...lines.flatMap((row) => lineColumns.map((c) => fieldError(c.kind, row[c.name] ?? ''))),
   ].filter(Boolean)
+  // INV-04: an invoice extraction without a number or lines cannot become an invoice, so it cannot be accepted.
+  const blockers = doc.document_type === 'invoice' ? invoiceGaps({ invoice_number: header.invoice_number, total_amount: header.total_amount, line_items: lines }) : []
   const serverError = review.error instanceof ApiError ? review.error : null
   const serverDetails = Array.isArray(serverError?.details)
     ? (serverError.details as { field?: string; message?: string; msg?: string }[])
@@ -266,14 +297,14 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
 
   return (
     <Card title={editable ? 'Review and correct' : 'Extracted fields'}>
-      <fieldset disabled={!editable || review.isPending} className="space-y-4">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <fieldset disabled={!editable || review.isPending} className="min-w-0 space-y-4">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3">
           {headerFields.map((f) => {
             const id = `ext-${f.name}`
             const err = touched ? fieldError(f.kind, header[f.name] ?? '') : null
             return (
-              <div key={f.name}>
-                <label htmlFor={id} className="flex items-center justify-between text-sm font-medium text-slate-700">
+              <div key={f.name} className="min-w-0">
+                <label htmlFor={id} className="flex flex-wrap items-center justify-between gap-x-2 text-sm font-medium text-slate-700">
                   <span>
                     {f.label}
                     {f.critical && <span className="sr-only"> (critical)</span>}
@@ -290,7 +321,7 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
                     setHeader((h) => ({ ...h, [f.name]: e.target.value }))
                   }}
                   aria-invalid={err ? true : undefined}
-                  className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5 aria-[invalid]:border-red-500 disabled:bg-slate-50"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded border md:min-h-0 border-slate-300 px-2 py-1.5 aria-[invalid]:border-red-500 disabled:bg-slate-50"
                 />
                 {err && <p className="mt-1 text-xs text-red-700">{err}</p>}
               </div>
@@ -298,8 +329,8 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
           })}
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-left text-sm">
+        <TableScroll label="Line items">
+          <table className="w-full min-w-[40rem] text-left text-sm">
             <caption className="mb-1 text-left font-medium">Line items</caption>
             <thead className="text-slate-600">
               <tr>
@@ -322,7 +353,8 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
                         onChange={(e) =>
                           setLines((ls) => ls.map((r, j) => (j === i ? { ...r, [c.name]: e.target.value } : r)))
                         }
-                        className={`w-full rounded border border-slate-300 px-1.5 py-1 disabled:bg-slate-50 ${c.kind === 'text' ? 'min-w-40' : 'w-24'}`}
+                        inputMode={c.kind === 'money' || c.kind === 'int' ? 'decimal' : undefined}
+                        className={`w-full rounded border border-slate-300 px-1.5 py-1 disabled:bg-slate-50 ${c.kind === 'text' ? 'min-w-48' : 'min-w-24 text-right tabular-nums'}`}
                       />
                     </td>
                   ))}
@@ -346,7 +378,7 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
               Add line
             </Button>
           )}
-        </div>
+        </TableScroll>
 
         {editable && (
           <>
@@ -377,20 +409,36 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
                 )}
               </div>
             )}
+            {blockers.length > 0 && (
+              <p className="text-sm text-amber-900" data-testid="accept-blockers">
+                To accept, add {blockers.join(' and ')}. If the supplier really sent no number, reject the document and ask for a corrected invoice.
+              </p>
+            )}
             <div className="flex flex-wrap gap-2">
               <Button
-                disabled={errors.length > 0}
-                onClick={() => {
+                disabled={errors.length > 0 || blockers.length > 0}
+                onClick={async () => {
                   setTouched(true)
-                  if (window.confirm('Confirm these values as the reviewed extraction?')) review.mutate('accept')
+                  const ok = await confirm({
+                    title: 'Accept the reviewed extraction?',
+                    body: `These values become the reviewed record for ${doc.original_filename}${header.total_amount ? ` (total ${header.total_amount}${header.currency ? ` ${header.currency}` : ''})` : ''}. The original file is not changed.`,
+                    confirmLabel: 'Accept extraction',
+                  })
+                  if (ok) review.mutate('accept')
                 }}
               >
                 Accept extraction
               </Button>
               <Button
                 variant="secondary"
-                onClick={() => {
-                  if (window.confirm('Reject this document as unusable?')) review.mutate('reject')
+                onClick={async () => {
+                  const ok = await confirm({
+                    title: 'Reject this document as unusable?',
+                    body: 'No invoice or quotation can be created from it. The original stays on record.',
+                    confirmLabel: 'Reject document',
+                    destructive: true,
+                  })
+                  if (ok) review.mutate('reject')
                 }}
               >
                 Reject document
@@ -402,3 +450,4 @@ function ExtractionEditor({ doc, ext, editable }: { doc: DocumentDetail; ext: Ex
     </Card>
   )
 }
+

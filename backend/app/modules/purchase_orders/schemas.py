@@ -120,8 +120,8 @@ class POLineOut(ResponseModel):
     quantity_ordered: UnitDecimalField
     quantity_cancelled: UnitDecimalField
     unit_of_measure: str
-    unit_price: UnitDecimalField
-    line_total: AmountField
+    unit_price: UnitDecimalField | None  # None: hidden from roles without invoices:read
+    line_total: AmountField | None
     cost_code_id: uuid.UUID | None
     expected_delivery_date: date | None
     notes: str | None
@@ -147,7 +147,7 @@ class ApprovalOut(ResponseModel):
     decision: str
     comment: str | None
     policy_version: str
-    amount_at_decision: AmountField
+    amount_at_decision: AmountField | None
     created_at: datetime
 
 
@@ -176,7 +176,7 @@ class POSummaryOut(ResponseModel):
     order_date: date
     expected_delivery_date: date | None
     currency: str
-    total_amount: AmountField
+    total_amount: AmountField | None  # None: hidden from roles without invoices:read
     revision: int
     version: int
     created_at: datetime
@@ -186,9 +186,9 @@ class PODetailOut(POSummaryOut):
     delivery_address: str | None
     payment_terms: str | None
     notes: str | None
-    subtotal: AmountField
-    tax_amount: AmountField
-    shipping_amount: AmountField
+    subtotal: AmountField | None
+    tax_amount: AmountField | None
+    shipping_amount: AmountField | None
     sent_revision: int | None
     vendor_reference: str | None
     status_reason: str | None

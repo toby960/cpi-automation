@@ -40,3 +40,32 @@ export function formatDateTime(value: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return value
   return d.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
+
+/**
+ * Normalise amounts and quantities inside server-built sentences (notifications, exception
+ * text) to the app's display formats: "USD 9000.00" -> "$9,000.00", "100.0000" -> "100".
+ */
+export function prettyText(text: string): string {
+  return text
+    .replace(/\b([A-Z]{3}) (-?\d+\.\d{2})\b/g, (_m, currency: string, amount: string) => formatMoney(amount, currency))
+    .replace(/(^|[^\d.,$])(\d+)\.(\d{4})(?![\d.])/g, (_m, pre: string, whole: string, frac: string) => `${pre}${qty(`${whole}.${frac}`)}`)
+}
+
+const PROVIDER_LABELS: Record<string, string> = { csv: 'CSV', mock: 'Mock push (demo)', quickbooks: 'QuickBooks Online', qbo: 'QuickBooks Online' }
+
+/** Accounting provider names as people write them ("CSV", not "Csv"; ACC-06). */
+export function providerLabel(provider: string): string {
+  return PROVIDER_LABELS[provider] ?? humanize(provider)
+}
+
+/** Unit prices keep up to 4 decimals (0.335 stays $0.335), at least 2 (INV-21). */
+export function formatUnitPrice(value: string | null | undefined, currency = 'USD'): string {
+  if (value === null || value === undefined || value === '') return '—'
+  const match = /^(-)?(\d+)(?:\.(\d+))?$/.exec(value.trim())
+  if (!match) return value
+  const [, sign = '', whole = '0', fraction = ''] = match
+  const frac = fraction.replace(/0+$/, '').padEnd(2, '0')
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+  const symbol = currency === 'USD' ? '$' : `${currency} `
+  return `${sign}${symbol}${grouped}.${frac}`
+}

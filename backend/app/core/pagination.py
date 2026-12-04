@@ -14,6 +14,8 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.core.errors import AppError
 
 MAX_LIMIT = 200
+# Larger offsets are refused (422) instead of overflowing the database integer (QA SEC-09).
+MAX_OFFSET = 1_000_000
 
 type SortColumn = ColumnElement[Any] | InstrumentedAttribute[Any]
 
@@ -38,7 +40,7 @@ class PageParams(BaseModel):
 
 def page_params(
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_OFFSET)] = 0,
     sort: Annotated[
         str | None, Query(max_length=40, description="Field name; prefix with '-' for descending")
     ] = None,

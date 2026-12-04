@@ -8,16 +8,22 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from collections.abc import Iterable
+from decimal import Decimal
 from typing import Any
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# A plain signed decimal such as -550.00 or +3 is data, not a formula: leave it numeric so
+# spreadsheet sums keep working (REP-03). Exponents and other syntax are not allowed here.
+_PLAIN_NUMBER = re.compile(r"[+-]?\d+(\.\d+)?")
 
 
 def csv_safe(value: Any) -> str:
+    if isinstance(value, int | float | Decimal) and not isinstance(value, bool):
+        return str(value)
     text = "" if value is None else str(value)
-    if text.startswith(_FORMULA_PREFIXES):
-        # Negative numbers are quoted too; harmless and keeps the rule simple.
+    if text.startswith(_FORMULA_PREFIXES) and not _PLAIN_NUMBER.fullmatch(text):
         return "'" + text
     return text
 

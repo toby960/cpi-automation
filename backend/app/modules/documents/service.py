@@ -192,9 +192,19 @@ def upload(
     return UploadResult(doc, duplicate=False)
 
 
+def is_locked(doc: Document) -> bool:
+    """Accepted *and* used: an invoice, quotation or delivery was created from it.
+
+    An accepted document from which nothing was created can still be reviewed again
+    or re-processed, so an incomplete acceptance is never a dead end (INV-04)."""
+    return doc.processing_status is ProcessingStatus.COMPLETED and doc.related_entity_id is not None
+
+
 def request_processing(db: Session, ctx: OrgContext, doc: Document) -> Job:
-    if doc.processing_status is ProcessingStatus.COMPLETED:
-        raise ConflictError("This document has already been reviewed and accepted")
+    if is_locked(doc):
+        raise ConflictError(
+            "This document has already been accepted and used; it cannot be re-processed"
+        )
     job = active_job(db, doc)
     if job is not None:
         return job  # idempotent: already queued or running
@@ -227,8 +237,12 @@ def review(
         raise ReviewError("There is no extraction to review yet")
     if latest.id != base_extraction_id:
         raise ConflictError("A newer extraction exists. Reload before reviewing.")
-    if doc.processing_status is ProcessingStatus.COMPLETED:
-        raise ConflictError("This document has already been reviewed")
+    if is_locked(doc):
+        raise ConflictError(
+            "This document has already been reviewed and used; correct the "
+            f"{doc.related_entity_type or 'record'} created from it instead"
+        )
+    reopened = doc.processing_status is ProcessingStatus.COMPLETED
     if doc.document_type not in SCHEMAS:
         raise ReviewError("This document type has no extraction schema to review")
 
@@ -258,8 +272,19 @@ def review(
         {**data, "confidence": {}, "warnings": []},
         source_text=None,
     )
-    if outcome.data is None:
-        raise ReviewError("The reviewed data is not valid", details=outcome.validation_errors)
+    if outcome.data is None or outcome.schema_errors:
+        # A person's input is never silently blanked: every invalid field is refused.
+        errors = outcome.schema_errors or outcome.validation_errors
+        raise ReviewError(
+            "The reviewed data is not valid: " + "; ".join(e["message"] for e in errors[:5]),
+            details=errors,
+        )
+    missing = _missing_for_use(DocumentType(doc.document_type), outcome.data)
+    if missing:
+        raise ReviewError(
+            "Cannot accept: " + "; ".join(missing) + ". Correct the data, or reject the document.",
+            details=[{"field": m.split(" ")[0], "message": m} for m in missing],
+        )
     if outcome.validation_errors and not (reason and reason.strip()):
         raise ReviewError(
             "Amounts do not reconcile. Correct them, or give a reason to accept the document "
@@ -276,7 +301,12 @@ def review(
         update(DocumentExtraction)
         .where(
             DocumentExtraction.document_id == doc.id,
-            DocumentExtraction.review_status == ReviewStatus.PENDING_REVIEW,
+            DocumentExtraction.review_status.in_(
+                # On a re-review, the earlier acceptance is replaced as well.
+                [ReviewStatus.PENDING_REVIEW, ReviewStatus.ACCEPTED]
+                if reopened
+                else [ReviewStatus.PENDING_REVIEW]
+            ),
         )
         .values(review_status=ReviewStatus.SUPERSEDED)
     )
@@ -315,8 +345,28 @@ def review(
             "corrected_fields": changed,
             **{k: outcome.data.get(k) for k in changed},
             "extraction_version": revision.extraction_version,
+            "re_review": reopened,
         },
         reason=reason,
     )
     db.commit()
     return revision
+
+
+def _missing_for_use(document_type: DocumentType, data: dict[str, Any]) -> list[str]:
+    """What an accepted invoice extraction needs to become an invoice (INV-04)."""
+    if document_type is not DocumentType.INVOICE:
+        return []
+    missing = []
+    if not data.get("invoice_number"):
+        missing.append("invoice_number is required")
+    if not data.get("total_amount"):
+        missing.append("total_amount is required")
+    lines = data.get("line_items") or []
+    if not lines:
+        missing.append("line_items is required (at least one line)")
+    for i, line in enumerate(lines):
+        for key in ("quantity", "unit_price"):
+            if line.get(key) in (None, ""):
+                missing.append(f"line_items.{i}.{key} is required")
+    return missing

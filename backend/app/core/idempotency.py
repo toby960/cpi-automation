@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import Header
 from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint, func, select
 from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from app.core.database import Base, UUIDPrimaryKeyMixin
@@ -70,25 +71,27 @@ def run_idempotent(
     status_code: int = 201,
 ) -> tuple[dict[str, Any], bool]:
     """Returns (response_body, replayed). ``create`` must not commit; we commit
-    the business change and the stored response together."""
+    the business change and the stored response together.
+
+    Concurrent requests with the same key are serialized by a transaction-scoped advisory
+    lock on (organization, user, key): the second waits for the first to commit and then
+    replays its response (QA SEC-08). Should the unique constraint still fire, the stored
+    response is replayed (or 409 for a different request), never a 500."""
     if key is None:
         result = create()
         db.commit()
         return result, False
     request_hash = _hash(body)
-    existing = db.scalars(
-        select(IdempotencyKey)
-        .where(
-            IdempotencyKey.organization_id == ctx.organization_id,
-            IdempotencyKey.user_id == ctx.user_id,
-            IdempotencyKey.key == key,
+    db.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                func.hashtextextended(f"idem:{ctx.organization_id}:{ctx.user_id}:{key}", 0)
+            )
         )
-        .with_for_update()
-    ).one_or_none()
+    )
+    existing = _stored(db, ctx, key)
     if existing is not None:
-        if existing.endpoint != endpoint or existing.request_hash != request_hash:
-            raise ConflictError("This Idempotency-Key was already used for a different request")
-        return existing.response_body, True
+        return _replay(existing, endpoint, request_hash), True
     result = create()
     db.add(
         IdempotencyKey(
@@ -101,5 +104,30 @@ def run_idempotent(
             response_body=result,
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        stored = _stored(db, ctx, key)
+        if stored is None:
+            raise  # some other constraint; mapped to a clean 4xx by the error handlers
+        return _replay(stored, endpoint, request_hash), True
     return result, False
+
+
+def _stored(db: Session, ctx: OrgContext, key: str) -> IdempotencyKey | None:
+    return db.scalars(
+        select(IdempotencyKey)
+        .where(
+            IdempotencyKey.organization_id == ctx.organization_id,
+            IdempotencyKey.user_id == ctx.user_id,
+            IdempotencyKey.key == key,
+        )
+        .execution_options(populate_existing=True)
+    ).one_or_none()
+
+
+def _replay(existing: IdempotencyKey, endpoint: str, request_hash: str) -> dict[str, Any]:
+    if existing.endpoint != endpoint or existing.request_hash != request_hash:
+        raise ConflictError("This Idempotency-Key was already used for a different request")
+    return existing.response_body

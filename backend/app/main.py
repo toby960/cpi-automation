@@ -9,7 +9,7 @@ from app.api import health
 from app.core.config import get_settings
 from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import RequestContextMiddleware, RequestGuardMiddleware
 from app.modules.accounting.router import router as accounting_router
 from app.modules.approvals.router import router as approvals_router
 from app.modules.audit.router import router as audit_router
@@ -43,6 +43,8 @@ def create_app() -> FastAPI:
         docs_url=None if settings.is_production_like else f"{API_PREFIX}/docs",
         redoc_url=None,
     )
+    # Added first = runs inside RequestContextMiddleware (request ID and headers on refusals).
+    app.add_middleware(RequestGuardMiddleware)
     app.add_middleware(RequestContextMiddleware, hsts=settings.is_production_like)
     register_error_handlers(app)
 

@@ -2,11 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
-import { Button, Card, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge } from '../../components/ui'
+import { Button, Card, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge, TableScroll } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
+import { useToast } from '../../components/toastContext'
 import { api, apiBlob } from '../../lib/api/client'
 import type { AccountingMappings, AccountingStatus, Page, SyncEvent } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
-import { formatDate, formatMoney, humanize } from '../../lib/formatting/format'
+import { formatDateTime, formatMoney, humanize, providerLabel } from '../../lib/formatting/format'
 
 const REF_PATTERN = /^[A-Za-z0-9._:/-]{1,100}$/
 const SYNC_STATUSES = ['pending', 'sending', 'unknown', 'confirmed', 'failed']
@@ -26,11 +28,14 @@ export function AccountingPage() {
 
 function StatusCard({ canMap, canExport }: { canMap: boolean; canExport: boolean }) {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const q = useQuery({ queryKey: ['accounting', 'status'], queryFn: () => api.get<AccountingStatus>('/accounting/status') })
   const setProvider = useMutation({
     mutationFn: (provider: string) => api.put<AccountingStatus>('/accounting/connection', { provider }),
     onSuccess: (s) => {
       qc.setQueryData(['accounting', 'status'], s)
+      toast(`Export method switched to ${providerLabel(s.connection.provider)}.`)
       void qc.invalidateQueries({ queryKey: ['accounting', 'preview'] })
     },
   })
@@ -54,7 +59,7 @@ function StatusCard({ canMap, canExport }: { canMap: boolean; canExport: boolean
   return (
     <Card title="Connection">
       <p className="flex flex-wrap items-center gap-2 text-sm" data-testid="accounting-connection">
-        <strong>{humanize(c.provider)}</strong>
+        <strong>{providerLabel(c.provider)}</strong>
         <StatusBadge status={c.status} />
         <span className="text-slate-600">{c.health_detail}</span>
       </p>
@@ -65,7 +70,7 @@ function StatusCard({ canMap, canExport }: { canMap: boolean; canExport: boolean
       )}
       {c.last_error_safe && <p className="mt-2 text-sm text-red-800">Last error: {c.last_error_safe}</p>}
       <p className="mt-2 text-sm">
-        Last successful sync: {c.last_sync_at ? formatDate(c.last_sync_at) : 'never'} · <strong>{s.ready_for_export}</strong> ready for export ·{' '}
+        Last successful sync: {c.last_sync_at ? formatDateTime(c.last_sync_at) : 'never'} · <strong>{s.ready_for_export}</strong> ready for export ·{' '}
         <strong>{s.approved_not_prepared}</strong> approved, not yet prepared ·{' '}
         {SYNC_STATUSES.map((k) => `${humanize(k)} ${s.events_by_status[k as keyof typeof s.events_by_status] ?? 0}`).join(' · ')}
       </p>
@@ -77,7 +82,11 @@ function StatusCard({ canMap, canExport }: { canMap: boolean; canExport: boolean
               className="mt-1 rounded border border-slate-300 px-2 py-1.5"
               value={c.provider}
               disabled={setProvider.isPending}
-              onChange={(e) => window.confirm(`Switch export method to ${humanize(e.target.value)}?`) && setProvider.mutate(e.target.value)}
+              onChange={async (e) => {
+                const next = e.target.value
+                const ok = await confirm({ title: `Switch export method to ${providerLabel(next)}?`, body: 'Bills prepared from now on use the new method. Exports already sent are not changed.', confirmLabel: 'Switch export method' })
+                if (ok) setProvider.mutate(next)
+              }}
             >
               {s.available_providers.map((p) => <option key={p} value={p}>{p === 'mock' ? 'Mock push (demo)' : 'CSV + manual confirmation'}</option>)}
             </select>
@@ -119,7 +128,7 @@ function ExportsCard() {
       {q.data && q.data.items.length === 0 && <Empty>No exports yet. Prepare an approved invoice to begin.</Empty>}
       {q.data && q.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto">
+          <TableScroll label="Export history table">
             <table className="min-w-full text-left text-sm">
               <thead className="text-slate-600">
                 <tr>{['Invoice', 'Vendor', 'Total', 'Status', 'Attempts', 'Accounting reference', 'Last error'].map((h) => <th key={h} scope="col" className="py-1 pr-3 font-medium">{h}</th>)}</tr>
@@ -138,7 +147,7 @@ function ExportsCard() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           <Pagination total={q.data.total} limit={q.data.limit} offset={q.data.offset} onChange={setOffset} />
         </>
       )}
@@ -183,11 +192,13 @@ function MappingTable({ title, rows, path, field, canMap }: { title: string; row
   return (
     <div>
       <h3 className="mb-2 font-medium">{title}</h3>
-      <table className="min-w-full text-left text-sm">
-        <tbody>
-          {rows.map((r) => <MappingRow key={r.id} row={r} path={path(r.id)} field={field} canMap={canMap} />)}
-        </tbody>
-      </table>
+      <TableScroll label={title}>
+        <table className="min-w-full text-left text-sm">
+          <tbody>
+            {rows.map((r) => <MappingRow key={r.id} row={r} path={path(r.id)} field={field} canMap={canMap} />)}
+          </tbody>
+        </table>
+      </TableScroll>
     </div>
   )
 }

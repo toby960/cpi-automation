@@ -91,7 +91,7 @@ def test_invite_accept_and_sign_in(api: TestClient, db: Session, org: Organizati
     assert {"member.invited", "member.invite_accepted", "auth.login_via_invite"} <= actions
 
 
-def test_existing_user_joins_without_new_password(
+def test_existing_user_joins_with_current_password(
     api: TestClient, db: Session, org: Organization
 ) -> None:
     other = make_org(db, "Another org")
@@ -104,7 +104,12 @@ def test_existing_user_joins_without_new_password(
         json={"token": token_of(out["link"]), "password": "wrong-password-123"},
     )
     assert bad.status_code == 422  # never overwrites an existing account's password
-    ok = api.post(f"{API}/auth/accept-invite", json={"token": token_of(out["link"])})
+    # The link alone never signs anyone in as an existing account (QA SEC-01).
+    bare = api.post(f"{API}/auth/accept-invite", json={"token": token_of(out["link"])})
+    assert bare.status_code == 422 and "current password" in bare.json()["error"]["message"]
+    ok = api.post(
+        f"{API}/auth/accept-invite", json={"token": token_of(out["link"]), "password": PASSWORD}
+    )
     assert ok.status_code == 200
     assert len(ok.json()["memberships"]) == 2
     signed_out(api)
@@ -125,10 +130,9 @@ def test_role_and_status_rules(api: TestClient, db: Session, org: Organization) 
         assert r.status_code == expect, r.text
         return r.json()
 
-    assert (
-        patch(ap, {"role": "finance_controller", "reason": "Promotion"}, 200)["role"]
-        == "finance_controller"
-    )
+    # Admins manage only roles without approval authority (TRIAGE decision 1).
+    assert patch(ap, {"role": "auditor", "reason": "Moved to audit"}, 200)["role"] == "auditor"
+    patch(ap, {"role": "finance_controller", "reason": "Promotion"}, 403)
     patch(ap, {"role": "owner"}, 403)  # only an owner grants owner
     patch(owner, {"status": "disabled"}, 403)  # admin cannot touch an owner
     patch(admin, {"role": "auditor"}, 422)  # nobody changes themselves
@@ -185,7 +189,7 @@ def test_owner_role_is_protected(api: TestClient, db: Session, org: Organization
 
 
 def test_password_reset_and_change(api: TestClient, db: Session, org: Organization) -> None:
-    as_role(api, db, org, Role.ADMIN)
+    as_role(api, db, org, Role.OWNER)
     ap = make_member(db, org, Role.AP_SPECIALIST)
     mid = next(
         m["membership_id"]

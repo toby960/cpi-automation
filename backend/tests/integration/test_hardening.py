@@ -90,3 +90,35 @@ def test_get_in_org_refuses_other_tenants(db: Session) -> None:
     project = make_project(db, a, "PA")
     assert get_in_org(db, Project, a.id, project.id) is project
     assert get_in_org(db, Project, b.id, project.id) is None
+
+
+def test_deadlock_and_serialization_conflicts_are_409_not_500() -> None:
+    import asyncio
+
+    from sqlalchemy.exc import OperationalError
+
+    from app.core.errors import _operational_error_handler
+
+    class Orig(Exception):
+        def __init__(self, sqlstate: str) -> None:
+            self.sqlstate = sqlstate
+
+    for state in ("40P01", "40001"):
+        resp = asyncio.run(_operational_error_handler(None, OperationalError("x", {}, Orig(state))))  # type: ignore[arg-type]
+        assert resp.status_code == 409
+    with pytest.raises(OperationalError):
+        asyncio.run(_operational_error_handler(None, OperationalError("x", {}, Orig("08006"))))  # type: ignore[arg-type]
+
+
+def test_empty_or_unknown_timezone_is_refused(api: TestClient, db: Session) -> None:
+    from app.core.permissions import Role
+    from tests.factories import login, make_member
+
+    login(api, make_member(db, make_org(db, "TZ org"), Role.OWNER))
+    for tz in ("", "Mars/Base"):
+        r = api.patch(f"{API}/organizations/current", json={"timezone": tz})
+        assert r.status_code == 422 and r.json()["error"]["code"] == "invalid_timezone"
+    assert (
+        api.patch(f"{API}/organizations/current", json={"timezone": "America/Denver"}).status_code
+        == 200
+    )

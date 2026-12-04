@@ -70,9 +70,11 @@ class Settings(BaseSettings):
     llm_provider: LLMProviderName = LLMProviderName.MOCK
     # Shared (database) rate limits by default; "memory" is per process (tests, D-62).
     rate_limit_store: Literal["database", "memory"] = "database"
-    # Any signed-in user may create an organization (demo/self-service). Turn off when
-    # organizations are provisioned by the operator.
-    allow_organization_signup: bool = True
+    # Any signed-in user may create an organization (demo/self-service). Unset means on in
+    # development/test and OFF in staging/production (QA SEC-11); set it explicitly to override.
+    allow_organization_signup: bool | None = None
+    # Self-service cap: a person may own at most this many organizations they created.
+    max_owned_organizations: int = Field(default=5, ge=1, le=100)
     openai_api_key: SecretStr = SecretStr("")
     openai_model: str = ""
 
@@ -100,6 +102,12 @@ class Settings(BaseSettings):
     @property
     def is_production_like(self) -> bool:
         return self.app_env in (AppEnv.STAGING, AppEnv.PRODUCTION)
+
+    @property
+    def organization_signup_enabled(self) -> bool:
+        if self.allow_organization_signup is None:
+            return not self.is_production_like
+        return self.allow_organization_signup
 
     @model_validator(mode="after")
     def _validate_cross_field(self) -> Settings:

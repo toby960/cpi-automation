@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import AppError, ConflictError, NotFoundError
@@ -20,6 +20,7 @@ from app.modules.documents.models import DocumentType, ProcessingStatus, ReviewS
 from app.modules.invoices.service import resolve_vendor
 from app.modules.materials.models import Material
 from app.modules.notifications import service as notifications
+from app.modules.organizations.models import Organization
 from app.modules.projects.models import Project
 from app.modules.purchase_orders import service as po_service
 from app.modules.purchase_orders.models import PurchaseOrder
@@ -149,7 +150,11 @@ def load_rfq(db: Session, ctx: OrgContext, rfq_id: uuid.UUID) -> RFQ:
 
 def send_rfq(db: Session, ctx: OrgContext, rfq: RFQ) -> None:
     if rfq.status is not RFQStatus.DRAFT:
-        raise ConflictError("This RFQ has already been sent")
+        raise ConflictError(
+            "This RFQ has already been sent"
+            if rfq.status is RFQStatus.SENT
+            else f"This RFQ is {rfq.status.value} and cannot be sent"
+        )
     req = reqs.load(db, ctx, rfq.requisition_id, for_update=True)
     _ensure_sourceable(req)
     for r in db.scalars(select(RFQRecipient).where(RFQRecipient.rfq_id == rfq.id)):
@@ -175,7 +180,24 @@ def send_rfq(db: Session, ctx: OrgContext, rfq: RFQ) -> None:
     )
 
 
+def cancel_rfq(db: Session, ctx: OrgContext, rfq: RFQ) -> None:
+    """Discard a draft RFQ (nothing was sent to vendors)."""
+    if rfq.status is not RFQStatus.DRAFT:
+        raise ConflictError("Only a draft RFQ can be cancelled; this one was already sent")
+    rfq.status = RFQStatus.CANCELLED
+    record_audit(
+        db,
+        ctx=ctx,
+        action="rfq.cancelled",
+        entity_type="requisition",
+        entity_id=rfq.requisition_id,
+        after={"rfq": rfq.rfq_number},
+    )
+
+
 # --- Quotations ---------------------------------------------------------------------------------
+
+TOTAL_TOLERANCE = Decimal("0.01")
 
 
 def _req_lines(db: Session, req: Requisition) -> list[compare.ReqLine]:
@@ -230,6 +252,29 @@ def add_quotation(
         raise NotFoundError("Vendor not found")
     if not lines:
         raise SourcingRuleError("A quotation needs at least one priced line")
+    org_currency = db.get_one(Organization, ctx.organization_id).default_currency
+    currency = (header.get("currency") or org_currency).upper()
+    if currency != org_currency:
+        # Multi-currency conversion is deferred (TRIAGE decision 10): refuse, never compare
+        # amounts in different currencies as if they were the same (PROC-07).
+        raise SourcingRuleError(
+            f"The quote is in {currency}, but quotes are compared in the organization's "
+            f"currency {org_currency}. Ask the vendor for a {org_currency} quote."
+        )
+    quote_number = header.get("quote_number")
+    if quote_number and db.scalar(
+        select(Quotation.id).where(
+            Quotation.organization_id == ctx.organization_id,
+            Quotation.requisition_id == req.id,
+            Quotation.vendor_id == vendor_id,
+            func.lower(Quotation.quote_number) == quote_number.strip().lower(),
+        )
+    ):
+        raise ConflictError(
+            f"Quote {quote_number} from {vendor.display_name} is already recorded on this "
+            "requisition"
+        )
+    _validate_quote_values(header, lines)
     rfq_id = db.scalar(
         select(RFQRecipient.rfq_id)
         .join(RFQ, RFQ.id == RFQRecipient.rfq_id)
@@ -245,7 +290,7 @@ def add_quotation(
         quote_number=header.get("quote_number"),
         quote_date=header.get("quote_date"),
         valid_until=header.get("valid_until"),
-        currency=header.get("currency") or "USD",
+        currency=currency,
         subtotal=Decimal("0"),
         tax_amount=tax,
         shipping_amount=shipping,
@@ -272,7 +317,7 @@ def add_quotation(
             quantity=qty,
             unit_of_measure=ln.get("unit_of_measure"),
             unit_price=price,
-            line_total=ln.get("line_total") or line_total(qty, price),
+            line_total=line_total(qty, price),  # stated totals were checked above
             lead_time=ln.get("lead_time"),
         )
         db.add(row)
@@ -280,7 +325,7 @@ def add_quotation(
     db.flush()
     _apply_mapping(db, req, rows)
     q.subtotal = quantize_amount(sum((r.line_total for r in rows), Decimal("0")))
-    q.total_amount = quantize_amount(header.get("total_amount") or (q.subtotal + tax + shipping))
+    q.total_amount = quantize_amount(q.subtotal + tax + shipping)
     if rfq_id:
         for r in db.scalars(
             select(RFQRecipient).where(
@@ -303,6 +348,105 @@ def add_quotation(
         },
     )
     return q
+
+
+def _validate_quote_values(header: dict[str, Any], lines: list[dict[str, Any]]) -> None:
+    """Domain checks shared by manual entry and document intake (PROC-03, PROC-07).
+
+    Quantities must be positive, prices and amounts non-negative, stated line totals must
+    equal quantity x unit price, and a stated header total must equal lines + tax +
+    shipping (within one cent). The stored total is always the computed one."""
+    problems: list[str] = []
+    subtotal = Decimal("0")
+    for n, ln in enumerate(lines, start=1):
+        try:
+            qty, price = Decimal(str(ln["quantity"])), Decimal(str(ln["unit_price"]))
+        except (InvalidOperation, KeyError):
+            problems.append(f"Line {n}: quantity and unit price must be numbers")
+            continue
+        if qty <= 0:
+            problems.append(f"Line {n}: quantity must be greater than zero")
+        if price <= 0:
+            # A zero price would be "recommended" as cheapest (VER-01); leave free items out.
+            problems.append(f"Line {n}: unit price must be greater than zero")
+        computed = line_total(qty, price)
+        stated = ln.get("line_total")
+        if stated is not None and abs(Decimal(str(stated)) - computed) > TOTAL_TOLERANCE:
+            problems.append(
+                f"Line {n}: line total {stated} does not equal {qty.normalize():f} x "
+                f"{price.normalize():f} = {computed}"
+            )
+        subtotal += computed
+    tax = header.get("tax_amount") or Decimal("0")
+    shipping = header.get("shipping_amount") or Decimal("0")
+    for name, value in (("tax", tax), ("shipping", shipping)):
+        if value < 0:
+            problems.append(f"The {name} amount cannot be negative")
+    quote_date, valid_until = header.get("quote_date"), header.get("valid_until")
+    if quote_date and valid_until and valid_until < quote_date:
+        problems.append("The quote's valid-until date is before its quote date")
+    stated_total = header.get("total_amount")
+    expected = quantize_amount(subtotal + tax + shipping)
+    if stated_total is not None and abs(Decimal(str(stated_total)) - expected) > TOTAL_TOLERANCE:
+        problems.append(
+            f"The quote total {stated_total} does not equal lines + tax + shipping ({expected})"
+        )
+    if problems:
+        raise SourcingRuleError(
+            "The quotation has invalid values: " + "; ".join(problems),
+            details={"problems": problems},
+        )
+
+
+def add_manual_quotation(
+    db: Session,
+    ctx: OrgContext,
+    req: Requisition,
+    *,
+    vendor_id: uuid.UUID,
+    header: dict[str, Any],
+    lines: list[dict[str, Any]],
+    source_document_id: uuid.UUID | None,
+) -> Quotation:
+    """A quotation keyed in by procurement, optionally citing the quotation document it was
+    read from. This keeps sourcing moving when a document's extraction is unusable or waits
+    for AP review (PROC-09); the human-entered values are validated like any other quote."""
+    doc = None
+    if source_document_id is not None:
+        doc = _usable_quote_document(db, ctx, source_document_id)
+    q = add_quotation(
+        db,
+        ctx,
+        req,
+        vendor_id=vendor_id,
+        header=header,
+        lines=lines,
+        source_document_id=source_document_id,
+    )
+    if doc is not None:
+        doc.related_entity_type, doc.related_entity_id = "quotation", q.id
+        record_audit(
+            db,
+            ctx=ctx,
+            action="quotation.entered_from_document",
+            entity_type="requisition",
+            entity_id=req.id,
+            after={"quotation_id": q.id, "source_document_id": doc.id},
+        )
+    return q
+
+
+def _usable_quote_document(db: Session, ctx: OrgContext, document_id: uuid.UUID) -> Any:
+    doc = documents.get_visible(db, ctx, document_id, for_update=True)
+    if doc.document_type is not DocumentType.QUOTATION:
+        raise SourcingRuleError("Only quotation documents can become quotations")
+    if db.scalar(
+        select(Quotation.id).where(
+            Quotation.organization_id == ctx.organization_id, Quotation.source_document_id == doc.id
+        )
+    ):
+        raise ConflictError("A quotation already exists for this document")
+    return doc
 
 
 def _apply_mapping(db: Session, req: Requisition, rows: list[QuotationLine]) -> None:
@@ -332,20 +476,20 @@ def quotation_from_document(
     document_id: uuid.UUID,
     vendor_id: uuid.UUID | None,
 ) -> Quotation:
-    doc = documents.get_visible(db, ctx, document_id)
-    if doc.document_type is not DocumentType.QUOTATION:
-        raise SourcingRuleError("Only quotation documents can become quotations")
+    doc = _usable_quote_document(db, ctx, document_id)
     if doc.processing_status not in (ProcessingStatus.COMPLETED, ProcessingStatus.EXTRACTED):
-        raise SourcingRuleError("Review the document's extraction first")
-    if db.scalar(
-        select(Quotation.id).where(
-            Quotation.organization_id == ctx.organization_id, Quotation.source_document_id == doc.id
+        raise SourcingRuleError(
+            f"The document's extraction is {doc.processing_status.value.replace('_', ' ')}. "
+            "An AP specialist or finance controller can review it, or enter the quotation "
+            "manually with this document as its source.",
+            details={"processing_status": doc.processing_status.value},
         )
-    ):
-        raise ConflictError("A quotation already exists for this document")
     ext = documents.latest_extraction(db, doc.id)
     if ext is None or ext.extracted_json is None or ext.review_status is ReviewStatus.REJECTED:
-        raise SourcingRuleError("The document has no usable extraction")
+        raise SourcingRuleError(
+            "The document has no usable extraction; enter the quotation manually with this "
+            "document as its source."
+        )
     data = ext.extracted_json
     vendor = None
     if vendor_id is None:
@@ -484,11 +628,25 @@ def select_quotation(
     q = load_quotation(db, ctx, quotation_id)
     if q.requisition_id != req.id:
         raise NotFoundError("Quotation not found")
+    previous = req.selected_quotation_id
+    if previous == q.id:
+        raise ConflictError("This quote is already selected")
+    has_reason = bool(reason and reason.strip())
+    if previous is not None:
+        # Changing the selection before conversion (PROC-08): it needs a reason, and the
+        # statuses set by the earlier selection are undone before re-evaluating.
+        if not has_reason:
+            raise SourcingRuleError("Changing the selected quote needs a reason")
+        for other in db.scalars(select(Quotation).where(Quotation.requisition_id == req.id)):
+            if other.status in (QuotationStatus.ACCEPTED, QuotationStatus.REJECTED):
+                other.status = QuotationStatus.RECEIVED
+        db.flush()
     result = comparison(db, req)
     evaluation = next(e for e in result.evaluations if e.quotation_id == q.id)
     if not evaluation.eligible:
-        raise SourcingRuleError("This quote cannot be selected: " + "; ".join(evaluation.issues))
-    if result.recommended_id != q.id and not (reason and reason.strip()):
+        why = "; ".join(evaluation.issues) or f"the quote is {q.status.value}"
+        raise SourcingRuleError(f"This quote cannot be selected: {why}")
+    if result.recommended_id != q.id and not has_reason:
         raise SourcingRuleError("Selecting a quote other than the recommendation needs a reason")
     for other in db.scalars(select(Quotation).where(Quotation.requisition_id == req.id)):
         if other.id == q.id:
@@ -504,9 +662,10 @@ def select_quotation(
     record_audit(
         db,
         ctx=ctx,
-        action="quotation.selected",
+        action="quotation.selection_changed" if previous else "quotation.selected",
         entity_type="requisition",
         entity_id=req.id,
+        before={"quotation_id": previous} if previous else None,
         after={
             "quotation_id": q.id,
             "comparable_total": evaluation.comparable_total,

@@ -71,7 +71,9 @@ policies can set 1 to 720 hours.
 ## 3. How a policy is selected
 
 1. `select_policy` loads the organization's **active** policies for the document type, ordered by
-   `priority` ascending, then `policy_key`.
+   `priority` ascending, then `created_at` (oldest first), then `policy_key`. Saving a policy whose
+   priority equals that of an active policy of the same document type with overlapping conditions is
+   refused (422), so ties are not left to the tie-break (QA APR-07).
 2. The first policy whose conditions all match the request wins: `amount >= min_amount`,
    `amount < max_amount`, `non_po` equal (if set), `project_ids` contains the project (if set),
    `vendor_approved` equal (if set). The vendor's approval status is passed when a PO is submitted
@@ -80,6 +82,9 @@ policies can set 1 to 720 hours.
    `integration/test_approvals.py::test_unapproved_vendor_policy_condition_is_applied`.
 3. If no policy matches, submission fails with 422 `no_approval_policy` ("An administrator must
    configure one"). Nothing is approved by default.
+4. Amount thresholds are in the organization's default currency. A request in another currency is
+   refused with 422 `no_approval_policy` until currency conversion exists (QA APR-15; entity modules
+   also refuse foreign-currency documents, TRIAGE decision 10).
 
 Examples (both document types): a $12,000 PO or PO-linked invoice needs a project manager (or the
 owner) on step 1, then a finance controller (or the owner, if a different person) on step 2. A
@@ -101,9 +106,15 @@ history (`integration/test_approvals.py::test_policy_versioning_does_not_rewrite
 a v1 request keeps its 2 steps while new submissions use v2). Approval audit rows record
 `policy` and `policy_version`.
 
-**Deactivation.** `POST /approval-policies/{id}/deactivate` sets `active = false`. If this leaves a
-document type or amount range with no matching policy, submissions in that range fail until another
-policy is created.
+**Deactivation.** `POST /approval-policies/{id}/deactivate` sets `active = false` (409 if that
+version is already inactive; the audit row has before/after snapshots). If this leaves a document
+type or amount range with no matching policy, submissions in that range fail until another policy is
+created or the policy is restored.
+
+**Reactivation.** `POST /approval-policies/{id}/reactivate` restores a deactivated policy as a new
+version (latest + 1) with the same key, after re-running all save validations (409 if the key
+already has an active version). Audited as `approval_policy.reactivated`; owners and finance are
+notified (QA APR-08).
 
 ## 5. Separation of duties
 
@@ -114,19 +125,26 @@ set when a request is opened.
 |------|----------------------------|
 | Purchase order | The PO creator and the user who submitted that revision (a change order has its own submitter). |
 | Requisition | The requester and the submitter. |
-| Invoice | The invoice creator; anyone who corrected it (`invoice.corrected` audit entries); anyone who accepted the extraction on its source document (`document.extraction_reviewed`). The set is rebuilt when matching opens a fresh request after a correction. |
+| Invoice | The invoice creator; anyone who corrected it (`invoice.corrected` audit entries); anyone who accepted the extraction on its source document (`document.extraction_reviewed`); anyone who confirmed it as a non-PO invoice (`invoice.non_po_confirmed`, QA APR-05: whoever waived the PO requirement cannot also be the approver). The set is rebuilt when matching opens a fresh request after a correction. |
 | One decision per person | A user who already decided on a request cannot decide on it again (so one person cannot fill two steps). |
 | Role | Only `approvals:decide` roles; the user's role must be in the pending slot's role list. `admin` has no approval permission. |
 | Project scope | For a project-scoped slot, a project manager must have access to the request's project. Other roles are not limited. |
 | Order | Only slots in the lowest pending step can be decided. |
-| Exception acceptance | Accepting a variance does **not** bar the same finance user from approving the invoice (D-44). |
+| Exception acceptance | Accepting a price/quantity variance does **not** bar the same finance user from approving the invoice (D-44). Confirming non-PO does (above). |
+| Current facts | The final approval of an invoice re-evaluates matching; if a new unaccepted blocking finding exists (for example a delivery was reversed), the decision is refused with 409 (QA INV-03). |
 | Corrections | Any invoice correction or new blocking exception cancels the active request; approvals never carry over to changed data. |
 
 Not implemented: the spec's rule that the user who edits a vendor's sensitive financial details
 cannot approve the related payment (vendor bank details are out of scope and not stored).
 
 Refused decisions return 403 with the reason and are recorded as `approval.decision_denied`
-(committed even though the request fails).
+(committed even though the request fails). This includes users whose role has no approval
+permission at all (site supervisor, AP specialist, auditor, admin): the decision routes use
+`approvals/dependencies.py::require_audited_decision` instead of the plain permission check, so
+scenario 7 attempts are logged with `missing_permission` (QA APR-04). Not audited as denials: a
+repeat of the same decision after the request completed (returns 200 with the current state,
+idempotent) and a decision on a request that is no longer pending (403 "Not awaiting approval")
+(QA APR-10). A missing rejection reason returns 422 `decision_reason_required`.
 
 ## 6. Delegation and reassignment
 
@@ -135,11 +153,23 @@ characters.
 
 - **Who can delegate:** a holder of `approvals:reassign` (owner, admin, finance controller), the
   person the slot is already assigned to, or a currently eligible approver for that slot.
-- **Who can receive:** an active member of the organization whose role is in that step's role list,
-  who has access to the project (project managers), and who is not on the request's excluded list.
+- **Who can receive:** an active member (active user) of the organization whose role is in that
+  step's role list, who has access to the project (project managers), who is not on the request's
+  excluded list, who has **not already decided** on this request (they could never act; QA APR-03),
+  who does not already hold another pending slot of it, and who is not already the slot's holder
+  (no-op). Refusals return 422 `reassign_target_invalid`.
 - **Effect:** the original slot becomes `reassigned`; a new slot is created for that named user at the
-  same step, keeping the original `due_at`. The delegate is notified (`approval_requested`). The
-  action is audited as `approval.reassigned` with the target and reason.
+  same step. For the current step it keeps the original `due_at` and the delegate is notified
+  (`approval_requested`); for a later step the due date is set and the delegate notified when that
+  step becomes current (QA APR-09). The action is audited as `approval.reassigned` with the target
+  and reason.
+
+**Re-routing a stuck request.** `POST /approvals/{request_id}/reroute` with a reason (owner, admin or
+finance controller, i.e. `approvals:reassign`) cancels the pending request ("Re-routed: reason") and
+opens a fresh one for the same record and revision, routed by the policies active now, with the same
+requester/editor exclusions. Earlier decisions do not carry over. Audited as `approval.rerouted`
+(old and new request ids, policies). Use it after fixing a policy that can no longer be completed,
+e.g. because an approver left (QA APR-03).
 - Delegation never widens authority: the role requirement and separation-of-duties checks still
   apply when the delegate decides.
 
@@ -151,14 +181,18 @@ Implemented in `approvals/reminders.py`; the worker runs the sweep every 15 minu
 | Event | When | To whom | Dedupe |
 |-------|------|---------|--------|
 | Step requested | When a step becomes current | Users eligible for the step (`approval_requested`) | Once per request and step |
-| Reminder | The current step's `due_at` has passed (48 h after activation with default policies) | Users still eligible for the current step (`approval_reminder`) | Once per request, step and UTC day |
-| Escalation | The step is overdue by at least `ESCALATE_AFTER = 48 hours` (96 h after activation with defaults) | All active owners and finance controllers (`approval_escalation`) | Once per request, step and UTC day |
+| Reminder | The current step's `due_at` has passed (48 h after activation with default policies) | Users still eligible for the current step (`approval_reminder`) | Once per request, step and 24-hour period counted from `due_at` (not the UTC calendar day); at most 7 periods |
+| Escalation | The step is overdue by at least the policy's own `due_hours` (48 h by default, so 96 h after activation) | All active owners and finance controllers (`approval_escalation`) | Same periods as reminders; at most 7 |
 | Overdue exception | Same time as escalation | Exception queue: type `approval_overdue`, severity medium, non-blocking | Cleared automatically when the request completes |
 | Outcome | Request approved or rejected | The requester (`approval_approved`, `approval_rejected`) | Once per request and outcome |
-| Policy changed | A policy is created, updated or deactivated | Active owners and finance controllers, except the actor (`policy_changed`) | Once per policy and action |
+| Policy changed | A policy is created, updated, deactivated or reactivated (including by an admin) | Active owners and finance controllers, except the actor (`policy_changed`) | Once per policy and action (TRIAGE decision 2) |
 
-Running the sweep repeatedly on the same day sends nothing more
-(`integration/test_approvals.py::test_reminders_are_idempotent_and_escalate`). Emails go through the
+Running the sweep repeatedly within a period sends nothing more
+(`integration/test_approvals.py::test_reminders_are_idempotent_and_escalate`,
+`integration/test_approval_policy_fixes.py::test_reminders_dedupe_by_period_not_utc_day`). Message
+times are shown in the organization's timezone. Notification titles name the record and use the
+formatted amount (`Approval needed: PO PO-2026-0008 ($6,000.00)`); "approval needed" and reminder
+notifications are marked read when the request completes (QA APR-12, APR-14). Emails go through the
 outbox to the mock email provider; no real email is sent in this build.
 
 ## 8. How an administrator changes policies
@@ -191,12 +225,30 @@ can edit`).
 | List | `GET /api/v1/approval-policies?include_inactive=true` | Requires `approvals:read`. |
 | Create | `POST /api/v1/approval-policies` | Body: `name` (3 to 200 chars), `document_type`, `priority` (0 to 1000), `conditions`, `steps` (1 to 10), `due_hours` (1 to 720, default 48). The key is generated as `custom-<8 hex>`. |
 | Update | `PUT /api/v1/approval-policies/{id}` | Same body; creates the next version. |
-| Deactivate | `POST /api/v1/approval-policies/{id}/deactivate` | |
+| Deactivate | `POST /api/v1/approval-policies/{id}/deactivate` | 409 if already inactive. |
+| Reactivate | `POST /api/v1/approval-policies/{id}/reactivate` | New version of a deactivated policy. |
 
-Validation (`rules.validate_policy`): unknown conditions are rejected; `max_amount` must be greater
-than `min_amount`; at least one step; every step needs at least one role, all from the approver
-roles above; step numbers and counts start at 1. Every change is audited (`approval_policy.created`,
-`approval_policy.updated` with before and after, `approval_policy.deactivated`).
+Validation (`rules.validate_policy`, `router._check_policy`; all failures are 422
+`approval_policy_invalid`, never 500 — QA APR-01/02/03/07):
+
+- Conditions are a typed model (`rules.PolicyConditions`, unknown keys rejected):
+  `min_amount`/`max_amount` finite non-negative decimals with at most 2 decimals and 14 integer
+  digits (`"abc"`, `"NaN"`, `"Infinity"`, `"1e30"`, lists are refused; `null` means "no bound");
+  `non_po` and `vendor_approved` real JSON booleans (`"false"`, `"no"` are refused); `project_ids` a
+  list of distinct UUIDs of existing projects. `max_amount` must be greater than `min_amount`.
+  `non_po` is only accepted on invoice policies. Conditions are stored normalized (decimal strings,
+  booleans).
+- At least one step; every step needs at least one role, all from the approver roles above, without
+  duplicates; step numbers and counts start at 1.
+- The steps must be completable: every slot (each `count`) needs a different active member holding
+  one of its roles, because a person decides only once per request (bipartite matching,
+  `rules.unfillable_reason`). An owner -> owner chain with one owner, or `count: 5` controllers with
+  one controller, is refused. Project assignment is not considered at save time.
+- No other active policy of the same document type may have the same priority and overlapping
+  conditions.
+
+Every change is audited (`approval_policy.created`, `approval_policy.updated`,
+`approval_policy.deactivated`, `approval_policy.reactivated`, all with before and after).
 
 ### Recommended procedure for a pilot
 
@@ -216,6 +268,10 @@ roles above; step numbers and counts start at 1. Every change is audited (`appro
 - `expired` is a defined request status but nothing sets it; overdue requests are escalated, not
   expired.
 - Reminder and escalation times depend on the worker running; without it nothing is sent.
+- Policy feasibility is checked when a policy is saved; members leaving later can still strand a
+  request. Re-route it (section 6) after fixing the policy; the escalation sweep flags it.
+- `GET /approvals?scope=mine` evaluates every pending request in scope in Python (correct totals,
+  linear cost); `scope=all` pages in SQL.
 
 ## 10. Test references
 

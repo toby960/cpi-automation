@@ -109,13 +109,21 @@ def list_audit_logs(
     return Page(items=_present(db, rows), total=total, limit=params.limit, offset=params.offset)
 
 
+TIMELINE_LIMIT = 500
+
+
 def _timeline(db: Session, org_id: uuid.UUID, ids: set[uuid.UUID]) -> list[AuditEntryOut]:
-    rows = db.scalars(
-        select(AuditLog)
-        .where(AuditLog.organization_id == org_id, AuditLog.entity_id.in_(ids))
-        .order_by(AuditLog.created_at, AuditLog.id)
-        .limit(500)
+    """The newest ``TIMELINE_LIMIT`` events, oldest first (REP-08: a very long history must
+    not hide the latest events; the full history stays available in the audit log)."""
+    rows = list(
+        db.scalars(
+            select(AuditLog)
+            .where(AuditLog.organization_id == org_id, AuditLog.entity_id.in_(ids))
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(TIMELINE_LIMIT)
+        )
     )
+    rows.reverse()
     return _present(db, rows)
 
 
@@ -172,4 +180,9 @@ def purchase_order_timeline(
             )
         )
     )
-    return _timeline(db, po.organization_id, ids)
+    entries = _timeline(db, po.organization_id, ids)
+    if not ctx.can(Permission.INVOICES_READ):
+        # Site supervisors see quantities only, never prices or amounts (TRIAGE decision 6):
+        # the before/after snapshots carry PO and approval amounts, so they are withheld.
+        entries = [e.model_copy(update={"before": None, "after": None}) for e in entries]
+    return entries

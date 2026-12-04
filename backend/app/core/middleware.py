@@ -94,3 +94,90 @@ class RequestContextMiddleware:
                 },
             )
             request_id_var.reset(token)
+
+
+# --- Input guard ---------------------------------------------------------------------------------
+
+# JSON bodies above this size are refused before parsing (QA SEC-15). Uploads are multipart and
+# have their own limits (DOCUMENT_MAX_UPLOAD_MB, 1 MB per text field).
+MAX_JSON_BODY_BYTES = 1024 * 1024
+# A JSON "\u0000" escape that is not itself escaped ("\\u0000" is a literal backslash + text).
+_JSON_NUL_ESCAPE = re.compile(rb"(?<!\\)(?:\\\\)*\\u0000")
+_FORM_TYPES = (b"multipart/", b"application/x-www-form-urlencoded")
+
+
+def _header(scope: Scope, name: bytes) -> bytes:
+    for key, value in scope.get("headers", []):
+        if key.lower() == name:
+            return bytes(value)
+    return b""
+
+
+class RequestGuardMiddleware:
+    """Refuses input PostgreSQL cannot store or that is unreasonably large, with a clean 4xx
+    instead of a 500 from deep inside a handler (QA PROC-05, SEC-09, SEC-15):
+
+    * NUL characters in the path or query string, or in a JSON body (raw or ``\\u0000``): 422.
+    * Non-form request bodies larger than ``max_body_bytes``: 413.
+    """
+
+    def __init__(self, app: ASGIApp, *, max_body_bytes: int = MAX_JSON_BODY_BYTES) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        query = bytes(scope.get("query_string", b""))
+        if b"\x00" in query or b"%00" in query or "\x00" in str(scope.get("path", "")):
+            await self._reject(scope, receive, send, 422)
+            return
+        if _header(scope, b"content-type").lower().startswith(_FORM_TYPES):
+            await self.app(scope, receive, send)
+            return
+        declared = _header(scope, b"content-length")
+        if declared.isdigit() and int(declared) > self.max_body_bytes:
+            await self._reject(scope, receive, send, 413)
+            return
+
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.max_body_bytes:
+                await self._reject(scope, receive, send, 413)
+                return
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+        body = b"".join(chunks)
+        if b"\x00" in body or (b"\\u0000" in body and _JSON_NUL_ESCAPE.search(body)):
+            await self._reject(scope, receive, send, 422)
+            return
+
+        replayed = False
+
+        async def replay() -> Message:
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+    async def _reject(self, scope: Scope, receive: Receive, send: Send, status: int) -> None:
+        if status == 413:
+            response = error_response(
+                413, "payload_too_large", "The request body is too large for this endpoint"
+            )
+        else:
+            response = error_response(
+                422, "validation_error", "Text must not contain NUL (0x00) characters"
+            )
+        await response(scope, receive, send)

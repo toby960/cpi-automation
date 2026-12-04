@@ -41,6 +41,19 @@ ExternalRef = Annotated[
         strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9._:/-]+$"
     ),
 ]
+# References typed back from an accounting system may contain spaces, '#' or accented
+# letters (ACC-03). Control characters and a leading spreadsheet-formula character
+# (= + - @) are refused.
+BillReference = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=100,
+        pattern=r"^[^\x00-\x1f\x7f=+\-@][^\x00-\x1f\x7f]*$",
+    ),
+]
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
 # --- Schemas ----------------------------------------------------------------------------------
@@ -60,6 +73,7 @@ class SyncEventOut(ResponseModel):
     last_error_safe: str | None
     in_progress: bool
     retryable: bool
+    abandonable: bool = False
     created_at: datetime
     confirmed_at: datetime | None
 
@@ -70,7 +84,9 @@ class ExportPreviewOut(ResponseModel):
     provider: str
     payload: dict[str, Any]
     issues: list[str]
+    mapping_changed: bool = False
     can_prepare: bool
+    can_confirm_mapping: bool = False
     can_export: bool
     can_manual_confirm: bool
     event: SyncEventOut | None
@@ -80,9 +96,20 @@ class VersionIn(RequestModel):
     version: int
 
 
+class PrepareIn(RequestModel):
+    version: int
+    # Re-confirm accounting-mapping changes made after approval (ACC-01); must be a different
+    # user from whoever changed the mapping.
+    confirm_mapping_changes: bool = False
+
+
+class AbandonIn(RequestModel):
+    reason: Reason
+
+
 class ManualConfirmIn(RequestModel):
     version: int
-    external_reference: ExternalRef
+    external_reference: BillReference
 
 
 class VendorMappingOut(ResponseModel):
@@ -147,6 +174,7 @@ def _event_out(
     db: Session, ev: IntegrationSyncEvent, inv: Invoice | None = None, vendor: str | None = None
 ) -> SyncEventOut:
     in_progress = ev.status in ACTIVE_SYNC_STATUSES and service.job_active(db, ev)
+    stuck = service.is_stuck(db, ev)
     return SyncEventOut(
         id=ev.id,
         invoice_id=ev.entity_id,
@@ -160,7 +188,9 @@ def _event_out(
         reconciled=ev.reconciled,
         last_error_safe=ev.last_error_safe,
         in_progress=in_progress,
-        retryable=ev.status in (SyncStatus.FAILED, SyncStatus.UNKNOWN) and not in_progress,
+        retryable=(ev.status in (SyncStatus.FAILED, SyncStatus.UNKNOWN) or stuck)
+        and not in_progress,
+        abandonable=(ev.status is SyncStatus.UNKNOWN or stuck) and not in_progress,
         created_at=ev.created_at,
         confirmed_at=ev.confirmed_at,
     )
@@ -179,14 +209,19 @@ def _preview(db: Session, ctx: OrgContext, inv: Invoice) -> ExportPreviewOut:
         invoice_status=inv.status,
         provider=conn.provider,
         payload=preview.payload,
-        issues=preview.issues,
+        issues=preview.all_issues,
+        mapping_changed=bool(preview.mapping_changes),
         can_prepare=inv.status is InvoiceStatus.APPROVED and preview.ok,
+        can_confirm_mapping=bool(preview.mapping_changes)
+        and not preview.issues
+        and inv.status in (InvoiceStatus.APPROVED, InvoiceStatus.READY_FOR_EXPORT)
+        and all(c.changed_by != ctx.user_id for c in preview.mapping_changes),
         can_export=ready
         and caps.push_bills
         and preview.ok
         and exportable
         and not (ev_out and ev_out.in_progress),
-        can_manual_confirm=ready and caps.manual_confirmation,
+        can_manual_confirm=ready and caps.manual_confirmation and preview.ok,
         event=ev_out,
     )
 
@@ -204,10 +239,12 @@ def export_preview(invoice_id: uuid.UUID, ctx: CanRead, db: DbSession) -> Export
 
 @router.post("/invoices/{invoice_id}/prepare-export", response_model=ExportPreviewOut)
 def prepare_export(
-    invoice_id: uuid.UUID, body: VersionIn, ctx: CanExport, db: DbSession
+    invoice_id: uuid.UUID, body: PrepareIn, ctx: CanExport, db: DbSession
 ) -> ExportPreviewOut:
     inv = invoices.load_invoice(db, ctx, invoice_id, for_update=True)
-    service.prepare(db, ctx, inv, body.version)
+    service.prepare(
+        db, ctx, inv, body.version, confirm_mapping_changes=body.confirm_mapping_changes
+    )
     db.flush()
     out = _preview(db, ctx, inv)
     db.commit()
@@ -220,6 +257,20 @@ def export_invoice(invoice_id: uuid.UUID, ctx: CanExport, db: DbSession) -> Expo
     has one sync event and one idempotency key, so it can never become two bills."""
     inv = invoices.load_invoice(db, ctx, invoice_id, for_update=True)
     service.request_export(db, ctx, inv)
+    db.flush()
+    out = _preview(db, ctx, inv)
+    db.commit()
+    return out
+
+
+@router.post("/invoices/{invoice_id}/export/abandon", response_model=ExportPreviewOut)
+def abandon_export(
+    invoice_id: uuid.UUID, body: AbandonIn, ctx: CanMap, db: DbSession
+) -> ExportPreviewOut:
+    """Owner/finance: give up on an export whose outcome is unknown or that is stuck, so it
+    can be retried, switched to CSV or confirmed by hand. Audited (ACC-04)."""
+    inv = invoices.load_invoice(db, ctx, invoice_id, for_update=True)
+    service.abandon(db, ctx, inv, body.reason)
     db.flush()
     out = _preview(db, ctx, inv)
     db.commit()

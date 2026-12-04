@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type FormEvent, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
-import { Button, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge } from '../../components/ui'
+import { Button, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge, TableScroll } from '../../components/ui'
 import { ApiError, api } from '../../lib/api/client'
 import type { DocumentSummary, DocumentType, Page } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
@@ -77,14 +77,14 @@ export function DocumentsPage() {
         <form onSubmit={submit} className="mb-6 rounded-lg border border-slate-200 bg-white p-4" noValidate>
           <h2 className="mb-3 text-lg font-semibold">Upload a document</h2>
           <div className="flex flex-wrap items-end gap-3">
-            <label className="text-sm">
+            <label className="min-w-0 max-w-full text-sm">
               <span className="block font-medium text-slate-700">File (PDF, PNG or JPEG, max {MAX_MB} MB)</span>
               <input
                 ref={fileInput}
                 type="file"
                 accept="application/pdf,image/png,image/jpeg"
                 aria-invalid={fileError ? true : undefined}
-                className="mt-1 block text-sm"
+                className="mt-1 block w-full max-w-full text-sm file:mr-3 file:min-h-11 file:rounded file:border file:border-slate-300 file:bg-white file:px-3 file:font-medium md:file:min-h-0"
               />
             </label>
             <label className="text-sm">
@@ -148,7 +148,7 @@ export function DocumentsPage() {
       {list.data && list.data.items.length === 0 && <Empty>No documents yet.</Empty>}
       {list.data && list.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <TableScroll label="Documents table" className="rounded-lg border border-slate-200 bg-white">
             <table className="min-w-full text-left text-sm">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
@@ -161,7 +161,7 @@ export function DocumentsPage() {
               <tbody>
                 {list.data.items.map((d) => (
                   <tr key={d.id} className="border-t border-slate-100">
-                    <td className="px-4 py-2">
+                    <td className="min-w-40 px-4 py-2 [overflow-wrap:anywhere]">
                       <Link to={`/documents/${d.id}`} className="text-blue-800 underline">
                         {d.original_filename}
                       </Link>
@@ -175,7 +175,7 @@ export function DocumentsPage() {
                 ))}
               </tbody>
             </table>
-          </div>
+          </TableScroll>
           <Pagination total={list.data.total} limit={list.data.limit} offset={list.data.offset} onChange={setOffset} />
         </>
       )}

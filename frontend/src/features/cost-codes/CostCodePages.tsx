@@ -24,6 +24,8 @@ export function CostCodesPage() {
   return (
     <ResourceListPage<CostCode>
       title="Cost codes"
+      itemLabel="cost code"
+      rowLabel={(c) => c.code}
       resource="cost-codes"
       searchLabel="Search code or name"
       managePermission="cost_codes:manage"
@@ -32,10 +34,10 @@ export function CostCodesPage() {
       detailPath={(c) => `/cost-codes/${c.id}`}
       emptyText="No cost codes match."
       columns={[
-        { header: 'Code', cell: (c) => c.code },
+        { header: 'Code', cell: (c) => c.code, nowrap: true },
         { header: 'Name', cell: (c) => c.name },
         { header: 'Category', cell: (c) => c.category ?? '—' },
-        { header: 'Status', cell: (c) => <StatusBadge status={c.active ? 'active' : 'inactive'} /> },
+        { header: 'Status', nowrap: true, cell: (c) => <StatusBadge status={c.active ? 'active' : 'inactive'} /> },
       ]}
     />
   )

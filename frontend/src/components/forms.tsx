@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from 'react'
+import { type FormEvent, useRef, useState } from 'react'
 
 import { ApiError } from '../lib/api/client'
 import { type FieldSpec, type FormValues, serverFieldErrors, validate } from './formLogic'
@@ -25,7 +25,19 @@ export function EntityForm({
 }) {
   const [values, setValues] = useState<FormValues>(initial)
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({})
-  const errors = { ...serverFieldErrors(error), ...clientErrors }
+  // Server errors belong to the submission that produced them: once a field is edited,
+  // its stale server message disappears (UI-04).
+  const [editedSinceError, setEditedSinceError] = useState<Set<string>>(new Set())
+  const [seenError, setSeenError] = useState<unknown>(error)
+  if (error !== seenError) {
+    setSeenError(error)
+    setEditedSinceError(new Set())
+  }
+  const form = useRef<HTMLFormElement>(null)
+  const serverErrors = Object.fromEntries(
+    Object.entries(serverFieldErrors(error, fields)).filter(([name]) => !editedSinceError.has(name)),
+  )
+  const errors = { ...serverErrors, ...clientErrors }
   const generalError =
     error instanceof ApiError && Object.keys(serverFieldErrors(error)).length === 0 ? error.message : null
 
@@ -33,11 +45,18 @@ export function EntityForm({
     event.preventDefault()
     const found = validate(fields, values)
     setClientErrors(found)
-    if (Object.keys(found).length === 0) onSubmit(values)
+    if (Object.keys(found).length === 0) {
+      onSubmit(values)
+      return
+    }
+    // Move focus to the first invalid field so keyboard and screen-reader users land on it.
+    const first = fields.find((f) => found[f.name])
+    if (first) form.current?.querySelector<HTMLElement>(`#field-${first.name}`)?.focus()
   }
 
   return (
-    <form onSubmit={submit} noValidate className="space-y-3">
+    <form ref={form} onSubmit={submit} noValidate className="space-y-3">
+      <p className="text-xs text-slate-500">Fields marked * are required.</p>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         {fields.map((f) => {
           const id = `field-${f.name}`
@@ -46,13 +65,23 @@ export function EntityForm({
             id,
             name: f.name,
             'aria-invalid': err ? true : undefined,
-            'aria-describedby': err ? `${id}-error` : undefined,
-            className: 'mt-1 w-full rounded border border-slate-300 px-2 py-1.5 aria-[invalid]:border-red-500',
+            'aria-describedby': err ? `${id}-error` : f.help ? `${id}-help` : undefined,
+            'aria-required': f.required ? true : undefined,
+            className: 'mt-1 min-h-11 w-full min-w-0 rounded border border-slate-300 px-2 py-1.5 aria-[invalid]:border-red-500 md:min-h-0',
           }
           const value = values[f.name]
-          const set = (v: string | boolean) => setValues((prev) => ({ ...prev, [f.name]: v }))
+          const set = (v: string | boolean) => {
+            setValues((prev) => ({ ...prev, [f.name]: v }))
+            setEditedSinceError((prev) => (prev.has(f.name) ? prev : new Set(prev).add(f.name)))
+            setClientErrors((prev) => {
+              if (!(f.name in prev)) return prev
+              const next = { ...prev }
+              delete next[f.name]
+              return next
+            })
+          }
           return (
-            <div key={f.name} className={f.type === 'textarea' ? 'sm:col-span-2' : undefined}>
+            <div key={f.name} className={`min-w-0 ${f.type === 'textarea' ? 'sm:col-span-2' : ''}`}>
               {f.type === 'checkbox' ? (
                 <label htmlFor={id} className="flex items-center gap-2 pt-6 text-sm">
                   <input id={id} type="checkbox" checked={value === true} onChange={(e) => set(e.target.checked)} />
@@ -66,7 +95,7 @@ export function EntityForm({
                   </label>
                   {f.type === 'select' ? (
                     <select {...common} value={String(value ?? '')} onChange={(e) => set(e.target.value)}>
-                      {!f.required && <option value="">—</option>}
+                      {f.required ? <option value="" disabled>Select…</option> : <option value="">—</option>}
                       {f.options?.map((o) => (
                         <option key={o.value} value={o.value}>
                           {o.label}
@@ -86,9 +115,9 @@ export function EntityForm({
                   )}
                 </>
               )}
-              {f.help && !err && <p className="mt-1 text-xs text-slate-500">{f.help}</p>}
+              {f.help && !err && <p id={`${id}-help`} className="mt-1 text-xs text-slate-500">{f.help}</p>}
               {err && (
-                <p id={`${id}-error`} className="mt-1 text-sm text-red-700">
+                <p id={`${id}-error`} className="mt-1 text-sm text-red-700 break-words">
                   {err}
                 </p>
               )}

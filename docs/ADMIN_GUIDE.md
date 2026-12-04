@@ -82,17 +82,21 @@ The **Members** page lists name, email, role, and status. Owners and administrat
 
 - **Invite a person** (**New member email**, **New member full name**, **New member role**, **Create
   invitation**) shows a one-time link with **Copy link**. **No e-mail is sent**; you must share the
-  link yourself. The person opens `/accept-invite`, chooses a password (at least 12 characters) or
-  leaves it blank to join with an existing account.
-- Per row: a **Role** select, **Disable** / **Re-enable**, **Password reset link** (active members),
-  and **New invitation link** (invited members). Reset links open `/reset-password`.
+  link yourself. The person opens `/accept-invite` and chooses a password (at least 12 characters),
+  or, if the email already has an account, enters that account's current password.
+- Per row: a **Role** select, **Disable** / **Re-enable**, **Password reset link** (active members;
+  owners only, and only for people who belong to no other organization), and **New invitation link**
+  (invited members). Reset links open `/reset-password`.
 - Links expire (invitation 7 days, reset 24 hours), work once, and are stored hashed.
-- Rules: nobody changes their own role or status; only owners manage owners (and invite owners);
+- Rules: nobody changes their own role or status; only owners grant or manage roles with approval
+  authority (owner, finance controller, procurement manager, project manager), administrators manage
+  admin, AP specialist, site supervisor and auditor; every role grant notifies the other owners in-app;
   the last active owner is protected; disabling someone or changing their role ends their sessions.
 - A user can belong to more than one organization (a switcher appears in the header). Any signed-in
   user can open **Account** to change their password or create a new organization (the creator
-  becomes owner and default approval policies are installed). Set `ALLOW_ORGANIZATION_SIGNUP=false`
-  to turn organization creation off (default true).
+  becomes owner and default approval policies are installed). `ALLOW_ORGANIZATION_SIGNUP` turns
+  organization creation on or off (unset: on in development, off in staging/production); a person can
+  own at most `MAX_OWNED_ORGANIZATIONS` (default 5).
 
 Because mail is mock-only, links and messages must be shared manually until a real provider exists.
 

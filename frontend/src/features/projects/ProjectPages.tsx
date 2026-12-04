@@ -5,7 +5,9 @@ import { EntityForm, type FieldSpec, type FormValues } from '../../components/fo
 import { toPayload } from '../../components/formLogic'
 import { ResourceDetailPage } from '../../components/ResourceDetailPage'
 import { ResourceListPage } from '../../components/ResourceListPage'
-import { Button, Card, Empty, ErrorState, Loading, StatusBadge } from '../../components/ui'
+import { Button, Card, Empty, ErrorState, Loading, StatusBadge, TableScroll } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
+import { useToast } from '../../components/toastContext'
 import { api } from '../../lib/api/client'
 import type { CostCode, Member, Page, Project, ProjectBudget, ProjectMember } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
@@ -30,6 +32,24 @@ const FIELDS: FieldSpec[] = [
   { name: 'description', label: 'Description', type: 'textarea', maxLength: 5000 },
 ]
 
+/** Allowed project status changes (PROC-12; the server refuses others with 409). */
+const NEXT_STATUS: Record<string, string[]> = {
+  draft: ['active', 'archived'],
+  active: ['on_hold', 'completed'],
+  on_hold: ['active', 'completed', 'archived'],
+  completed: ['active', 'archived'],
+  archived: [],
+}
+
+function editFieldsFor(p: Project): FieldSpec[] {
+  const allowed = new Set([p.status, ...(NEXT_STATUS[p.status] ?? [])])
+  return FIELDS.map((f) =>
+    f.name === 'status'
+      ? { ...f, options: STATUS_OPTIONS.filter((o) => allowed.has(o.value)), help: allowed.size === 1 ? 'This status cannot be changed.' : 'Only the next allowed statuses are listed.' }
+      : f,
+  )
+}
+
 const toValues = (p: Project): FormValues => ({
   project_code: p.project_code,
   name: p.name,
@@ -48,6 +68,8 @@ export function ProjectsPage() {
   return (
     <ResourceListPage<Project>
       title="Projects"
+      itemLabel="project"
+      rowLabel={(p) => p.project_code}
       resource="projects"
       searchLabel="Search code or name"
       managePermission="projects:manage"
@@ -57,8 +79,8 @@ export function ProjectsPage() {
       emptyText="No projects to show. Project managers and site supervisors only see projects they are assigned to."
       columns={[
         { header: 'Project', cell: (p) => p.name },
-        { header: 'Code', cell: (p) => p.project_code },
-        { header: 'Status', cell: (p) => <StatusBadge status={p.status} /> },
+        { header: 'Code', cell: (p) => p.project_code, nowrap: true },
+        { header: 'Status', nowrap: true, cell: (p) => <StatusBadge status={p.status} /> },
         { header: 'Project manager', cell: (p) => p.project_manager?.full_name ?? '—' },
         { header: 'Location', cell: (p) => [p.site_city, p.site_state].filter(Boolean).join(', ') || '—' },
       ]}
@@ -79,7 +101,7 @@ export function ProjectDetailPage() {
         </span>
       )}
       managePermission="projects:manage"
-      editFields={FIELDS}
+      editFields={editFieldsFor}
       toFormValues={toValues}
       details={(p) => [
         ['Customer', p.customer_name],
@@ -121,6 +143,7 @@ const REVISION_FIELDS = (codes: CostCode[]): FieldSpec[] => [
 
 function BudgetCard({ projectId }: { projectId: string }) {
   const qc = useQueryClient()
+  const toast = useToast()
   const canManage = usePermission('budgets:manage')
   const [revising, setRevising] = useState(false)
   const [today] = useState(() => new Date().toISOString().slice(0, 10))
@@ -138,6 +161,7 @@ function BudgetCard({ projectId }: { projectId: string }) {
       api.post(`/projects/${projectId}/budget-revisions`, toPayload(REVISION_FIELDS([]), values, 'create')),
     onSuccess: () => {
       setRevising(false)
+      toast('Budget revision saved. Earlier versions stay in the history.')
       return qc.invalidateQueries({ queryKey: ['projects', 'budget', projectId] })
     },
   })
@@ -183,7 +207,7 @@ function BudgetCard({ projectId }: { projectId: string }) {
       {budget.isError && <ErrorState error={budget.error} onRetry={() => budget.refetch()} />}
       {budget.data && budget.data.lines.length === 0 && <Empty>No budget recorded for this project.</Empty>}
       {budget.data && budget.data.lines.length > 0 && (
-        <div className="overflow-x-auto">
+        <TableScroll label="Budget lines">
           <table className="min-w-full text-left text-sm">
             <thead className="text-slate-600">
               <tr>
@@ -217,7 +241,7 @@ function BudgetCard({ projectId }: { projectId: string }) {
               </tr>
             </tfoot>
           </table>
-        </div>
+        </TableScroll>
       )}
     </Card>
   )
@@ -225,6 +249,8 @@ function BudgetCard({ projectId }: { projectId: string }) {
 
 function MembersCard({ projectId }: { projectId: string }) {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const canManage = usePermission('projects:manage')
   const canListOrgMembers = usePermission('members:read')
   const [selected, setSelected] = useState('')
@@ -239,12 +265,16 @@ function MembersCard({ projectId }: { projectId: string }) {
     mutationFn: (userId: string) => api.post(`/projects/${projectId}/members`, { user_id: userId }),
     onSuccess: () => {
       setSelected('')
+      toast('Member assigned to the project.')
       return qc.invalidateQueries({ queryKey: key })
     },
   })
   const remove = useMutation({
     mutationFn: (userId: string) => api.delete(`/projects/${projectId}/members/${userId}`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: key }),
+    onSuccess: () => {
+      toast('Member removed from the project.')
+      return qc.invalidateQueries({ queryKey: key })
+    },
   })
 
   const assignedIds = new Set(members.data?.map((m) => m.user_id))
@@ -261,7 +291,7 @@ function MembersCard({ projectId }: { projectId: string }) {
       {members.data && members.data.length > 0 && (
         <ul className="divide-y divide-slate-100">
           {members.data.map((m) => (
-            <li key={m.user_id} className="flex items-center justify-between py-2 text-sm">
+            <li key={m.user_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
               <span>
                 {m.full_name} <span className="text-slate-500">· {m.email}</span>
               </span>
@@ -269,8 +299,9 @@ function MembersCard({ projectId }: { projectId: string }) {
                 <Button
                   variant="secondary"
                   disabled={remove.isPending}
-                  onClick={() => {
-                    if (window.confirm(`Remove ${m.full_name} from this project?`)) remove.mutate(m.user_id)
+                  onClick={async () => {
+                    if (await confirm({ title: `Remove ${m.full_name} from this project?`, body: 'If their role is limited to assigned projects, they lose access to this project at once.', confirmLabel: `Remove ${m.full_name}`, destructive: true }))
+                      remove.mutate(m.user_id)
                   }}
                 >
                   Remove

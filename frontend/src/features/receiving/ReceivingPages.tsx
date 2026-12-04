@@ -2,22 +2,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 
-import { Button, Card, DefinitionList, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge } from '../../components/ui'
+import { BackLink, Button, Card, DefinitionList, Empty, ErrorState, Loading, PageHeader, Pagination, StatusBadge, TableScroll } from '../../components/ui'
+import { useToast } from '../../components/toastContext'
+import { useConfirm } from '../../components/confirmContext'
 import { ApiError, api } from '../../lib/api/client'
 import type { Delivery, DeliveryDetail, Page, PODetail, POSummary } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
-import { isDecimal } from '../../lib/formatting/decimal'
 import { formatDate, qty } from '../../lib/formatting/format'
-
-interface LineEntry {
-  delivered: string
-  accepted: string
-  damaged: string
-  rejected: string
-  notes: string
-}
-
-const EMPTY: LineEntry = { delivered: '', accepted: '', damaged: '', rejected: '', notes: '' }
+import { type LineEntry, EMPTY_ENTRY as EMPTY, defaultAccepted, validateEntry } from './receivingLogic'
 
 /** Mobile-first receiving: pick a PO, then enter what arrived per line. */
 export function ReceivePage() {
@@ -43,7 +35,7 @@ function PickPO({ onPick }: { onPick: (id: string) => void }) {
             <button
               type="button"
               onClick={() => onPick(po.id)}
-              className="w-full rounded-lg border border-slate-200 bg-white p-4 text-left hover:bg-slate-50"
+              className="min-h-11 w-full rounded-lg border border-slate-200 bg-white p-4 text-left hover:bg-slate-50"
             >
               <span className="block font-medium">{po.po_number} · {po.vendor.label}</span>
               <span className="block text-sm text-slate-600">{po.project.label}</span>
@@ -59,6 +51,7 @@ function PickPO({ onPick }: { onPick: (id: string) => void }) {
 function ReceiveForm({ poId }: { poId: string }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const toast = useToast()
   const canOverride = usePermission('receiving:override')
   const [idempotencyKey] = useState(() => `dlv-${crypto.randomUUID()}`)
   const po = useQuery({ queryKey: ['purchase-orders', 'detail', poId], queryFn: () => api.get<PODetail>(`/purchase-orders/${poId}`) })
@@ -67,6 +60,7 @@ function ReceiveForm({ poId }: { poId: string }) {
   const [notes, setNotes] = useState('')
   const [overReason, setOverReason] = useState('')
   const [formError, setFormError] = useState<string | null>(null)
+  const [lineErrors, setLineErrors] = useState<Record<string, { field: keyof LineEntry; message: string }>>({})
   const [ticket, setTicket] = useState<{ id: string; name: string; duplicate: boolean } | null>(null)
   const uploadTicket = useMutation({
     mutationFn: (file: File) => {
@@ -85,6 +79,7 @@ function ReceiveForm({ poId }: { poId: string }) {
     onSuccess: (d) => {
       void qc.invalidateQueries({ queryKey: ['purchase-orders'] })
       void qc.invalidateQueries({ queryKey: ['deliveries'] })
+      toast(`Delivery ${d.delivery_number} recorded.`)
       navigate(`/deliveries/${d.id}`)
     },
   })
@@ -94,16 +89,29 @@ function ReceiveForm({ poId }: { poId: string }) {
   const p = po.data
   const overReceipt = record.error instanceof ApiError && record.error.code === 'over_receipt'
 
+  function focusField(lineId: string, field: keyof LineEntry) {
+    // Show the faulty line on a phone: scroll to it and put the cursor in the field (UI-09).
+    requestAnimationFrame(() => {
+      const el = document.getElementById(`recv-${lineId}-${field}`)
+      el?.scrollIntoView?.({ block: 'center' })
+      el?.focus({ preventScroll: true })
+    })
+  }
+
   function submit() {
     setFormError(null)
+    setLineErrors({})
     const lines = []
+    const found: Record<string, { field: keyof LineEntry; message: string }> = {}
     for (const l of p.lines) {
       const e = entries[l.id]
       if (!e || !e.delivered.trim()) continue
-      const accepted = e.accepted.trim() || e.delivered.trim()
-      for (const v of [e.delivered, accepted, e.damaged || '0', e.rejected || '0']) {
-        if (!isDecimal(v.trim(), 4)) return setFormError(`Line ${l.line_number}: enter quantities as numbers`)
+      const problem = validateEntry(e)
+      if (problem) {
+        found[l.id] = problem
+        continue
       }
+      const accepted = e.accepted.trim() || defaultAccepted(e) || '0'
       lines.push({
         purchase_order_line_id: l.id,
         quantity_delivered: e.delivered.trim(),
@@ -113,7 +121,19 @@ function ReceiveForm({ poId }: { poId: string }) {
         condition_notes: e.notes.trim() || null,
       })
     }
-    if (lines.length === 0) return setFormError('Enter the delivered quantity for at least one line')
+    const firstBad = p.lines.find((l) => found[l.id])
+    if (firstBad) {
+      setLineErrors(found)
+      setFormError(`Check line ${firstBad.line_number}: ${found[firstBad.id]!.message}`)
+      focusField(firstBad.id, found[firstBad.id]!.field)
+      return
+    }
+    if (lines.length === 0) {
+      setFormError('Enter the delivered quantity for at least one line')
+      const first = p.lines[0]
+      if (first) focusField(first.id, 'delivered')
+      return
+    }
     record.mutate({
       purchase_order_id: p.id,
       carrier_reference: carrier.trim() || null,
@@ -124,15 +144,25 @@ function ReceiveForm({ poId }: { poId: string }) {
     })
   }
 
-  const set = (id: string, patch: Partial<LineEntry>) => setEntries((x) => ({ ...x, [id]: { ...EMPTY, ...x[id], ...patch } }))
-  const field = 'mt-1 w-full rounded border border-slate-300 px-2 py-2 text-base'
+  const set = (id: string, patch: Partial<LineEntry>) => {
+    setEntries((x) => ({ ...x, [id]: { ...EMPTY, ...x[id], ...patch } }))
+    if (lineErrors[id]) setLineErrors(({ [id]: _drop, ...rest }) => rest)
+  }
+  const field = 'mt-1 min-h-11 w-full rounded border border-slate-300 px-2 py-2 text-base aria-[invalid]:border-red-500'
 
   return (
     <section className="max-w-xl space-y-4">
-      <Link to={`/purchase-orders/${p.id}`} className="text-sm text-blue-800 underline">← {p.po_number}</Link>
+      <BackLink to={`/purchase-orders/${p.id}`}>{p.po_number}</BackLink>
       <PageHeader title="Record a delivery" subtitle={`${p.po_number} · ${p.vendor.label}`} />
       {p.lines.map((l) => {
         const e = entries[l.id] ?? EMPTY
+        const err = lineErrors[l.id]
+        const auto = defaultAccepted(e)
+        const inv = (f: keyof LineEntry) => ({
+          id: `recv-${l.id}-${f}`,
+          'aria-invalid': err?.field === f ? true : undefined,
+          'aria-describedby': err ? `recv-${l.id}-error` : undefined,
+        })
         return (
           <Card key={l.id} title={`Line ${l.line_number}: ${l.description}`}>
             <p className="mb-2 text-sm text-slate-600">
@@ -141,21 +171,25 @@ function ReceiveForm({ poId }: { poId: string }) {
             </p>
             <div className="grid grid-cols-2 gap-3">
               <label className="text-sm">Delivered ({l.unit_of_measure})
-                <input inputMode="decimal" className={field} value={e.delivered} onChange={(x) => set(l.id, { delivered: x.target.value })} aria-label={`Line ${l.line_number} delivered`} />
+                <input {...inv('delivered')} inputMode="decimal" className={field} value={e.delivered} onChange={(x) => set(l.id, { delivered: x.target.value })} aria-label={`Line ${l.line_number} delivered`} />
               </label>
               <label className="text-sm">Accepted
-                <input inputMode="decimal" className={field} value={e.accepted} placeholder={e.delivered || 'same as delivered'} onChange={(x) => set(l.id, { accepted: x.target.value })} aria-label={`Line ${l.line_number} accepted`} />
+                <input {...inv('accepted')} inputMode="decimal" className={field} value={e.accepted} placeholder={auto ?? 'auto'} onChange={(x) => set(l.id, { accepted: x.target.value })} aria-label={`Line ${l.line_number} accepted`} />
               </label>
               <label className="text-sm">Damaged
-                <input inputMode="decimal" className={field} value={e.damaged} placeholder="0" onChange={(x) => set(l.id, { damaged: x.target.value })} aria-label={`Line ${l.line_number} damaged`} />
+                <input {...inv('damaged')} inputMode="decimal" className={field} value={e.damaged} placeholder="0" onChange={(x) => set(l.id, { damaged: x.target.value })} aria-label={`Line ${l.line_number} damaged`} />
               </label>
               <label className="text-sm">Rejected
-                <input inputMode="decimal" className={field} value={e.rejected} placeholder="0" onChange={(x) => set(l.id, { rejected: x.target.value })} aria-label={`Line ${l.line_number} rejected`} />
+                <input {...inv('rejected')} inputMode="decimal" className={field} value={e.rejected} placeholder="0" onChange={(x) => set(l.id, { rejected: x.target.value })} aria-label={`Line ${l.line_number} rejected`} />
               </label>
             </div>
+            {e.delivered.trim() && !e.accepted.trim() && auto !== null && (
+              <p className="mt-1 text-xs text-slate-600">Accepted will be recorded as {qty(auto)} (delivered − damaged − rejected) unless you enter a number.</p>
+            )}
             <label className="mt-2 block text-sm">Condition notes
               <input className={field} value={e.notes} onChange={(x) => set(l.id, { notes: x.target.value })} />
             </label>
+            {err && <p id={`recv-${l.id}-error`} role="alert" className="mt-2 text-sm font-medium text-red-700">Line {l.line_number}: {err.message}</p>}
           </Card>
         )
       })}
@@ -170,7 +204,7 @@ function ReceiveForm({ poId }: { poId: string }) {
           <input
             type="file"
             accept="application/pdf,image/jpeg,image/png"
-            className="mt-1 block w-full text-sm"
+            className="mt-1 block min-h-11 w-full text-sm file:mr-3 file:min-h-11 file:rounded file:border file:border-slate-300 file:bg-white file:px-3 file:font-medium"
             disabled={uploadTicket.isPending}
             onChange={(e) => {
               const f = e.target.files?.[0]
@@ -183,7 +217,8 @@ function ReceiveForm({ poId }: { poId: string }) {
         {uploadTicket.isError && <ErrorState error={uploadTicket.error} />}
         <p className="mt-1 text-xs text-slate-500">A photo is evidence only: the quantities you enter above are what count as received.</p>
       </Card>
-      {formError && <p role="alert" className="text-sm text-red-700">{formError}</p>}
+      {formError && Object.keys(lineErrors).length === 0 && <p role="alert" className="text-sm text-red-700">{formError}</p>}
+      {formError && Object.keys(lineErrors).length > 0 && <p className="text-sm text-red-700">{formError}</p>}
       {record.isError && (
         <div role="alert" className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800">
           <p>{record.error instanceof ApiError ? record.error.message : 'Could not record the delivery.'}</p>
@@ -213,7 +248,7 @@ export function DeliveriesPage() {
     <section>
       <PageHeader
         title="Deliveries"
-        actions={canCreate ? <Link to="/receiving/new" className="rounded bg-blue-700 px-3 py-1.5 text-sm font-medium text-white">Record delivery</Link> : null}
+        actions={canCreate ? <Link to="/receiving/new" className="inline-flex min-h-11 items-center rounded bg-blue-700 px-3 py-1.5 text-sm font-medium text-white sm:min-h-0">Record delivery</Link> : null}
       />
       {list.isPending && <Loading />}
       {list.isError && <ErrorState error={list.error} onRetry={() => list.refetch()} />}
@@ -242,14 +277,18 @@ export function DeliveryDetailPage() {
   const qc = useQueryClient()
   const canReverse = usePermission('receiving:reverse')
   const canDispute = usePermission('receiving:create')
+  const confirm = useConfirm()
+  const toast = useToast()
   const [reason, setReason] = useState('')
+  const [reasonHint, setReasonHint] = useState(false)
   const key = ['deliveries', 'detail', id]
   const delivery = useQuery({ queryKey: key, queryFn: () => api.get<DeliveryDetail>(`/deliveries/${id}`) })
   const act = useMutation({
     mutationFn: (path: 'reverse' | 'dispute') => api.post<DeliveryDetail>(`/deliveries/${id}/${path}`, { reason }),
-    onSuccess: (d) => {
+    onSuccess: (d, path) => {
       qc.setQueryData(key, d)
       setReason('')
+      toast(path === 'reverse' ? `Delivery ${d.delivery_number} reversed. It stays on record.` : `Delivery ${d.delivery_number} disputed.`)
       return qc.invalidateQueries({ queryKey: ['purchase-orders'] })
     },
   })
@@ -257,13 +296,27 @@ export function DeliveryDetailPage() {
   if (delivery.isError) return <ErrorState error={delivery.error} onRetry={() => delivery.refetch()} />
   const d = delivery.data
   const open = d.status === 'confirmed' || d.status === 'disputed'
-  const go = (path: 'reverse' | 'dispute', label: string) => {
-    if (reason.trim().length < 3) return window.alert('Enter a reason (at least 3 characters).')
-    if (window.confirm(`${label} ${d.delivery_number}?`)) act.mutate(path)
+  const go = async (path: 'reverse' | 'dispute', label: string) => {
+    if (reason.trim().length < 3) {
+      setReasonHint(true)
+      document.getElementById('delivery-reason')?.focus()
+      return
+    }
+    setReasonHint(false)
+    const ok = await confirm({
+      title: `${label} ${d.delivery_number}?`,
+      body:
+        path === 'reverse'
+          ? 'The delivery no longer counts as received; it is kept on record. Open invoices on this PO are re-checked.'
+          : 'The delivery is marked as disputed with your reason.',
+      confirmLabel: `${label} delivery`,
+      destructive: path === 'reverse',
+    })
+    if (ok) act.mutate(path)
   }
   return (
     <div className="space-y-4">
-      <Link to={`/purchase-orders/${d.purchase_order_id}`} className="text-sm text-blue-800 underline">← {d.po_number}</Link>
+      <BackLink to={`/purchase-orders/${d.purchase_order_id}`}>{d.po_number}</BackLink>
       <PageHeader title={d.delivery_number} subtitle={<span className="flex items-center gap-2"><StatusBadge status={d.status} /> {d.vendor_name}</span>} />
       <Card title="Details">
         <DefinitionList
@@ -278,6 +331,7 @@ export function DeliveryDetailPage() {
         />
       </Card>
       <Card title="Lines">
+        <TableScroll label="Delivery lines">
         <table className="min-w-full text-left text-sm">
           <thead className="text-slate-600">
             <tr>{['PO line', 'Description', 'Delivered', 'Accepted', 'Damaged', 'Rejected', 'Notes'].map((h) => <th key={h} scope="col" className="py-1 pr-3 font-medium">{h}</th>)}</tr>
@@ -296,14 +350,16 @@ export function DeliveryDetailPage() {
             ))}
           </tbody>
         </table>
+        </TableScroll>
       </Card>
       {open && (canReverse || canDispute) && (
         <Card title="Corrections">
           <p className="mb-2 text-sm text-slate-600">Receiving history is never edited. A reversal removes this delivery from received quantities but keeps it on record.</p>
-          <label className="block text-sm">Reason
-            <input className="mt-1 w-full rounded border border-slate-300 px-2 py-1.5" value={reason} onChange={(e) => setReason(e.target.value)} />
+          <label className="block text-sm">Reason (required, at least 3 characters)
+            <input id="delivery-reason" className="mt-1 min-h-11 w-full rounded border border-slate-300 px-2 py-1.5 md:min-h-0" value={reason} aria-invalid={reasonHint && reason.trim().length < 3 ? true : undefined} onChange={(e) => setReason(e.target.value)} />
           </label>
-          <div className="mt-2 flex gap-2">
+          {reasonHint && reason.trim().length < 3 && <p role="alert" className="mt-1 text-sm text-red-700">Enter a reason (at least 3 characters) first.</p>}
+          <div className="mt-2 flex flex-wrap gap-2">
             {canDispute && d.status === 'confirmed' && <Button variant="secondary" onClick={() => go('dispute', 'Dispute')}>Dispute</Button>}
             {canReverse && <Button variant="secondary" onClick={() => go('reverse', 'Reverse')}>Reverse delivery</Button>}
           </div>

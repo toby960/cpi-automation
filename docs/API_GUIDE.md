@@ -35,13 +35,15 @@ Organization IDs sent by the client are never trusted without a membership check
 | 403 | `csrf_failed` | Missing or invalid CSRF header |
 | 404 | `not_found` | Missing **or belongs to another organization** (D-11) |
 | 409 | `conflict` | Duplicate or concurrent modification |
-| 422 | `validation_error` | Field errors in `details` (input values are never echoed) |
+| 413 | `payload_too_large` | JSON (non-form) request body over 1 MB; uploads have their own limit |
+| 422 | `validation_error` | Field errors in `details` (input values are never echoed). Also: NUL characters in the path, query or JSON body; money above 9,999,999,999,999,999.99 or quantities/unit prices at or above 1e14; values the database refuses (D-73) |
+| 422 | `invalid_reference` | A referenced record does not exist in your organization |
 | 429 | `rate_limited` | Throttled |
 | 500 | `internal_error` | Generic. Quote the `request_id` (also in the `X-Request-ID` header) to support |
 
 ## Lists
 
-`?limit=` (1–200, default 50), `&offset=`, and `&sort=field` or `&sort=-field`.
+`?limit=` (1–200, default 50), `&offset=` (0–1,000,000), and `&sort=field` or `&sort=-field`.
 Sort fields are allowlisted per endpoint, and an unknown field returns 422 with the allowed list.
 The response is `{"items": [...], "total", "limit", "offset"}`.
 
@@ -67,6 +69,7 @@ JSON numbers with fractions are rejected for money fields.
 | GET | `/projects/{id}/budget`, `/projects/{id}/budget/history` | `budgets:read` |
 | POST | `/projects/{id}/budget-revisions` | `budgets:manage` |
 | GET, POST / GET, PATCH | `/vendors`, `/vendors/{id}` | `vendors:read`, `vendors:manage` |
+| GET | `/vendors/{id}/activity` (recent POs, invoices if `invoices:read`, audited vendor events). `remit_to_address` and `external_accounting_id` can only be set by owner/finance controller (D-78) | `vendors:read` |
 | GET, POST / GET, PATCH | `/materials`, `/materials/{id}` | `materials:read`, `materials:manage` |
 | GET, POST / GET, PATCH | `/cost-codes`, `/cost-codes/{id}` | `cost_codes:read`, `cost_codes:manage` |
 | GET | `/reports/dashboard` | `org:read` (each metric also needs its read permission) |
@@ -106,7 +109,7 @@ JSON numbers with fractions are rejected for money fields.
 | GET, PATCH | `/requisitions/{id}` (PATCH: draft / needs information only) | `requisitions:read` (project-scoped), `requisitions:create` |
 | POST | `/requisitions/{id}/submit · cancel` | `requisitions:create` (requester or procurement) |
 | POST | `/requisitions/{id}/request-information` | `requisitions:review` |
-| POST | `/requisitions/{id}/rfqs`, `/rfqs/{id}/send` | `sourcing:manage` |
+| POST | `/requisitions/{id}/rfqs`, `/rfqs/{id}/send`, `/rfqs/{id}/cancel` (draft only) | `sourcing:manage` |
 | POST | `/requisitions/{id}/quotations`, `/requisitions/{id}/quotations/from-document` | `sourcing:manage` |
 | POST | `/quotations/{id}/lines/{line_id}/map` | `sourcing:manage` |
 | POST | `/requisitions/{id}/select-quotation` `{quotation_id, reason?}` | `sourcing:manage` |
@@ -179,13 +182,14 @@ sample is too small. Definitions are in docs/REPORTING.md.
 
 | Method | Path | Permission |
 |--------|------|------------|
-| POST | `/organizations/current/members` `{email, full_name, role}` → one-time `link` | `members:manage` (owner role: owners only) |
-| PATCH | `/organizations/current/members/{membership_id}` `{role?, status?: active|disabled, reason?}` | `members:manage` |
-| POST | `/organizations/current/members/{membership_id}/invite-link`, `/password-reset` → one-time `link` | `members:manage` |
-| POST | `/auth/accept-invite` `{token, password?, full_name?}` (public; signs in) | link |
+| POST | `/organizations/current/members` `{email, full_name, role}` → one-time `link` | `members:manage` (owner, finance_controller, procurement_manager, project_manager: owners only) |
+| PATCH | `/organizations/current/members/{membership_id}` `{role?, status?: active|disabled, reason?}` | `members:manage` (members holding or receiving an approval-authority role: owners only) |
+| POST | `/organizations/current/members/{membership_id}/invite-link` → one-time `link` | `members:manage` (approval-authority roles: owners only) |
+| POST | `/organizations/current/members/{membership_id}/password-reset` → one-time `link` (422 if the person belongs to another organization) | owners only |
+| POST | `/auth/accept-invite` `{token, password?, full_name?}` (public; signs in; `password` = the existing account's current password when the email already has one) | link |
 | POST | `/auth/reset-password` `{token, password}` (public; ends all sessions) | link |
 | POST | `/auth/change-password` `{current_password, new_password}` | signed in |
-| POST | `/organizations` `{name, legal_name?, timezone, default_currency}` (caller becomes owner) | signed in; `ALLOW_ORGANIZATION_SIGNUP` |
+| POST | `/organizations` `{name, legal_name?, timezone, default_currency}` (caller becomes owner) | signed in; `ALLOW_ORGANIZATION_SIGNUP` (default off in staging/production); at most `MAX_OWNED_ORGANIZATIONS` |
 | PATCH | `/organizations/current` `{name?, legal_name?, timezone?}` | `org:manage` |
 | GET, PUT | `/organizations/current/settings` (PUT: full settings + `reason`) | `org:read`, `org:manage` |
 | GET | `/exceptions/assignees` | `exceptions:resolve` |

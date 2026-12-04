@@ -92,6 +92,9 @@ class QuoteEvaluation:
     on_time: bool | None
     eligible: bool
     issues: list[str] = field(default_factory=list)
+    # Quotes fewer units than requested on some line: never recommended, and selecting it
+    # needs a reason (PROC-02).
+    quantity_short: bool = False
     line_prices: dict[str, str] = field(default_factory=dict)  # req line id -> unit price
 
 
@@ -116,6 +119,7 @@ def evaluate(
             by_req[rid] = ql
     total = ZERO
     covered = 0
+    short = False
     prices: dict[str, str] = {}
     for r in req_lines:
         found = by_req.get(r.id)
@@ -128,8 +132,16 @@ def evaluate(
                 f"per '{r.unit_of_measure}' (not comparable)"
             )
             continue
+        if found.quantity <= 0 or found.unit_price < 0:
+            # Defence in depth: intake refuses these, but stored data must never price a line.
+            issues.append(
+                f"Line {r.line_number}: invalid quantity {found.quantity} or price "
+                f"{found.unit_price}"
+            )
+            continue
         if found.quantity < r.quantity:
             issues.append(f"Line {r.line_number}: quotes {found.quantity} of {r.quantity} needed")
+            short = True
         covered += 1
         total += r.quantity * found.unit_price
         prices[str(r.id)] = format(found.unit_price, "f")
@@ -161,7 +173,8 @@ def evaluate(
         on_time,
         eligible,
         issues,
-        prices,
+        line_prices=prices,
+        quantity_short=short,
     )
 
 
@@ -184,8 +197,19 @@ def compare(
         days = (e.estimated_delivery - today).days if e.estimated_delivery else 10_000
         return (e.comparable_total, days)
 
-    on_time = [e for e in eligible if e.on_time is not False]
-    pool = on_time or eligible
+    complete = [e for e in eligible if not e.quantity_short]
+    if not complete:
+        return Comparison(
+            evals,
+            None,
+            [
+                "No eligible quote offers the full requested quantity on every line; nothing "
+                "is recommended. Selecting a short quote needs a reason."
+            ]
+            + [f"{e.vendor_name}: {'; '.join(e.issues)}." for e in evals if e.issues],
+        )
+    on_time = [e for e in complete if e.on_time is not False]
+    pool = on_time or complete
     best = min(pool, key=key)
     scope = (
         "complete, valid quotes that arrive by the needed-by date"
@@ -195,7 +219,7 @@ def compare(
     reasons = [f"{best.vendor_name}: lowest total ({best.comparable_total}) among {scope}."]
     if not on_time:
         reasons.append("No quote meets the needed-by date; consider asking about expediting.")
-    for e in sorted(eligible, key=key):
+    for e in sorted(complete, key=key):
         if e is best:
             continue
         diff = e.comparable_total - best.comparable_total
@@ -207,7 +231,12 @@ def compare(
         else:
             reasons.append(f"{e.vendor_name} costs {diff} more.")
     for e in evals:
-        if not e.eligible:
+        if e.eligible and e.quantity_short:
+            reasons.append(
+                f"{e.vendor_name} not recommended: it does not quote the full quantity "
+                f"({'; '.join(e.issues)})."
+            )
+        elif not e.eligible:
             reasons.append(
                 f"{e.vendor_name} not considered: {'; '.join(e.issues) or 'ineligible'}."
             )

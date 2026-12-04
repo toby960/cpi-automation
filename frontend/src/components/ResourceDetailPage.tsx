@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ReactNode, useState } from 'react'
-import { Link, useParams } from 'react-router'
+import { useParams } from 'react-router'
 
 import { ApiError, api } from '../lib/api/client'
 import { usePermission } from '../lib/auth/session'
 import { EntityForm, type FieldSpec, type FormValues } from './forms'
 import { toPayload } from './formLogic'
-import { Button, Card, DefinitionList, ErrorState, Loading, PageHeader } from './ui'
+import { useToast } from './toastContext'
+import { BackLink, Button, Card, DefinitionList, ErrorState, Loading, PageHeader } from './ui'
 
 /**
  * View + edit page for a versioned resource. Edits send the loaded `version`;
@@ -19,12 +20,14 @@ export function ResourceDetailPage<T extends { id: string; version: number }>(pr
   subtitle?: (row: T) => ReactNode
   details: (row: T) => [string, ReactNode][]
   managePermission: string
-  editFields: FieldSpec[]
+  /** Fields can depend on the record (e.g. allowed status transitions). */
+  editFields: FieldSpec[] | ((row: T) => FieldSpec[])
   toFormValues: (row: T) => FormValues
   children?: (row: T) => ReactNode
 }) {
   const { id = '' } = useParams()
   const qc = useQueryClient()
+  const toast = useToast()
   const canManage = usePermission(props.managePermission)
   const [editing, setEditing] = useState(false)
 
@@ -36,21 +39,23 @@ export function ResourceDetailPage<T extends { id: string; version: number }>(pr
   const update = useMutation({
     mutationFn: (values: FormValues) =>
       api.patch<T>(`/${props.resource}/${id}`, {
-        ...toPayload(props.editFields, values, 'edit'),
+        ...toPayload(fieldsFor(query.data), values, 'edit'),
         version: query.data?.version,
       }),
     onSuccess: (row) => {
       qc.setQueryData([props.resource, 'detail', id], row)
       setEditing(false)
+      toast(`Changes to ${props.title(row)} saved.`)
       return qc.invalidateQueries({ queryKey: [props.resource, 'list'] })
     },
   })
 
-  const back = (
-    <Link to={`/${props.resource}`} className="text-sm text-blue-800 underline">
-      ← {props.backLabel}
-    </Link>
-  )
+  function fieldsFor(row: T | undefined): FieldSpec[] {
+    if (typeof props.editFields !== 'function') return props.editFields
+    return row ? props.editFields(row) : []
+  }
+
+  const back = <BackLink to={`/${props.resource}`}>{props.backLabel}</BackLink>
 
   if (query.isPending) return <Loading />
   if (query.isError)
@@ -104,7 +109,7 @@ export function ResourceDetailPage<T extends { id: string; version: number }>(pr
             )}
             <EntityForm
               key={row.version}
-              fields={props.editFields}
+              fields={fieldsFor(row)}
               initial={props.toFormValues(row)}
               submitLabel="Save changes"
               pending={update.isPending}

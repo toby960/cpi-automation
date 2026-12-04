@@ -19,6 +19,7 @@ from app.core.permissions import Permission
 from app.core.schemas import RequestModel, ResponseModel
 from app.core.tenancy import OrgContext
 from app.modules.approvals import service as approvals
+from app.modules.approvals.dependencies import require_audited_decision
 from app.modules.approvals.models import ApprovalEntity
 from app.modules.auth.dependencies import require
 from app.modules.exceptions import service as exceptions
@@ -68,6 +69,8 @@ class InvoiceCreate(RequestModel):
     discount_amount: AmountField = ZERO
     total_amount: AmountField
     lines: list[InvoiceLineIn] = Field(min_length=1, max_length=500)
+    # Optional link to an uploaded invoice document that has no invoice yet (INV-04).
+    source_document_id: uuid.UUID | None = None
 
 
 class FromDocument(RequestModel):
@@ -85,6 +88,8 @@ class InvoiceUpdate(RequestModel):
     project_id: uuid.UUID | None = None
     invoice_date: date | None = None
     due_date: date | None = None
+    currency: CurrencyField | None = None
+    subtotal: AmountField | None = None
     tax_amount: AmountField | None = None
     shipping_amount: AmountField | None = None
     discount_amount: AmountField | None = None
@@ -371,7 +376,7 @@ def create_invoice(body: InvoiceCreate, ctx: CanManage, db: DbSession) -> Invoic
         discount_amount=body.discount_amount,
         total_amount=body.total_amount,
     )
-    inv = service.create_manual(db, ctx, header, _lines(body.lines))
+    inv = service.create_manual(db, ctx, header, _lines(body.lines), body.source_document_id)
     db.commit()
     return detail(db, ctx, inv)
 
@@ -392,10 +397,12 @@ def get_invoice(invoice_id: uuid.UUID, ctx: CanRead, db: DbSession) -> InvoiceDe
 def update_invoice(
     invoice_id: uuid.UUID, body: InvoiceUpdate, ctx: CanManage, db: DbSession
 ) -> InvoiceDetailOut:
-    inv = service.load_invoice(db, ctx, invoice_id, for_update=True)
     changes = body.model_dump(exclude_unset=True, exclude={"version", "lines"})
+    inv = service.lock_invoice(db, ctx, invoice_id, (changes.get("purchase_order_id"),))
     for required in (
         "invoice_number",
+        "currency",
+        "subtotal",
         "total_amount",
         "tax_amount",
         "shipping_amount",
@@ -414,7 +421,7 @@ def update_invoice(
 def rematch(
     invoice_id: uuid.UUID, body: VersionIn, ctx: CanManage, db: DbSession
 ) -> InvoiceDetailOut:
-    inv = service.load_invoice(db, ctx, invoice_id, for_update=True)
+    inv = service.lock_invoice(db, ctx, invoice_id)
     check_version(inv.version, body.version)
     service.match(db, ctx, inv)
     db.commit()
@@ -425,7 +432,7 @@ def rematch(
 def reject_invoice(
     invoice_id: uuid.UUID, body: RejectIn, ctx: CanManage, db: DbSession
 ) -> InvoiceDetailOut:
-    inv = service.load_invoice(db, ctx, invoice_id, for_update=True)
+    inv = service.lock_invoice(db, ctx, invoice_id)
     service.reject(db, ctx, inv, body.version, body.reason)
     db.commit()
     return detail(db, ctx, inv)
@@ -440,14 +447,33 @@ class ApproveIn(RequestModel):
 def approve_invoice(
     invoice_id: uuid.UUID,
     body: ApproveIn,
-    ctx: Annotated[OrgContext, Depends(require(Permission.APPROVALS_DECIDE))],
+    ctx: Annotated[
+        OrgContext,
+        Depends(
+            require_audited_decision(
+                Permission.APPROVALS_DECIDE, ApprovalEntity.INVOICE, "invoice_id"
+            )
+        ),
+    ],
     db: DbSession,
 ) -> InvoiceDetailOut:
     """Record an approval decision on the invoice's active approval request."""
-    inv = service.load_invoice(db, ctx, invoice_id, for_update=True)
+    inv = service.lock_invoice(db, ctx, invoice_id)
     request = approvals.active_request(db, inv.organization_id, ApprovalEntity.INVOICE, inv.id)
     if request is None:
         raise ConflictError("This invoice is not awaiting approval")
+    if body.decision == "approve":
+        problems = service.unresolved_findings(db, inv)
+        if problems:
+            # Facts changed since the request opened (e.g. a delivery was reversed):
+            # record the new match (which cancels the approval) and refuse (INV-03).
+            service.match(db, ctx, inv)
+            db.commit()
+            raise ConflictError(
+                "This invoice no longer passes matching; it was re-checked and its approval "
+                "request was cancelled. Resolve the new exceptions first.",
+                details={"findings": sorted({f.type for f in problems})},
+            )
     approvals.decide(db, ctx, request, body.decision, body.comment)
     db.commit()
     return detail(db, ctx, inv)

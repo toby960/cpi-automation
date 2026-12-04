@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 
 import { Button, Card, Empty, ErrorState, Loading, PageHeader, StatusBadge } from '../../components/ui'
+import { useConfirm } from '../../components/confirmContext'
+import { useToast } from '../../components/toastContext'
 import { api } from '../../lib/api/client'
 import type { ApprovalPolicyView, ApprovalView } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
@@ -70,6 +72,8 @@ function tri(v: boolean | null | undefined): TriState {
 /** Create a policy (no ``policy``) or save a new version of one. */
 function PolicyEditor({ policy, documentType, onDone }: { policy?: ApprovalPolicyView; documentType: DocType; onDone: () => void }) {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const [name, setName] = useState(policy?.name ?? '')
   const [priority, setPriority] = useState(String(policy?.priority ?? 50))
   const [dueHours, setDueHours] = useState(String(policy?.due_hours ?? 48))
@@ -103,8 +107,9 @@ function PolicyEditor({ policy, documentType, onDone }: { policy?: ApprovalPolic
   }
   const save = useMutation({
     mutationFn: () => (policy ? api.put<ApprovalPolicyView>(`/approval-policies/${policy.id}`, body()) : api.post<ApprovalPolicyView>('/approval-policies', body())),
-    onSuccess: () => {
+    onSuccess: (p) => {
       void qc.invalidateQueries({ queryKey: ['approval-policies'] })
+      toast(policy ? `Policy “${p.name}” saved as version ${p.version}.` : `Policy “${p.name}” created.`)
       onDone()
     },
   })
@@ -158,7 +163,14 @@ function PolicyEditor({ policy, documentType, onDone }: { policy?: ApprovalPolic
       <p className="text-xs text-slate-500">Slots with the same step number run in parallel; lower numbers come first. "Approvals needed" counts distinct people. Admins, AP, auditors and site staff cannot hold approval authority.</p>
       <div className="flex gap-2">
         <Button variant="secondary" onClick={() => setSteps((x) => [...x, { step: String(x.length + 1), roles: ['owner'], project_scoped: false, count: 1 }])}>Add slot</Button>
-        <Button disabled={save.isPending || name.trim().length < 3} onClick={() => window.confirm(policy ? 'Save a new version of this approval policy?' : 'Create this approval policy?') && save.mutate()}>{policy ? 'Save new version' : 'Create policy'}</Button>
+        <Button disabled={save.isPending || name.trim().length < 3} onClick={async () => {
+            const ok = await confirm(
+              policy
+                ? { title: `Save a new version of “${policy.name}”?`, body: 'New submissions use the new version; requests already in progress keep the version they started with.', confirmLabel: 'Save new version' }
+                : { title: 'Create this approval policy?', body: 'It applies to new submissions that match its conditions.', confirmLabel: 'Create policy' },
+            )
+            if (ok) save.mutate()
+          }}>{policy ? 'Save new version' : 'Create policy'}</Button>
         <Button variant="secondary" onClick={onDone}>Cancel</Button>
       </div>
       {save.isError && <ErrorState error={save.error} />}
@@ -175,12 +187,17 @@ function describeSteps(p: ApprovalPolicyView): string {
 
 export function ApprovalPoliciesPage() {
   const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
   const canManage = usePermission('approval_policies:manage')
   const [editing, setEditing] = useState<string | null>(null)
   const q = useQuery({ queryKey: ['approval-policies'], queryFn: () => api.get<ApprovalPolicyView[]>('/approval-policies') })
   const deactivate = useMutation({
     mutationFn: (id: string) => api.post(`/approval-policies/${id}/deactivate`),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['approval-policies'] }),
+    onSuccess: () => {
+      toast('Policy deactivated.')
+      return qc.invalidateQueries({ queryKey: ['approval-policies'] })
+    },
   })
   if (q.isPending) return <Loading />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => q.refetch()} />
@@ -204,7 +221,10 @@ export function ApprovalPoliciesPage() {
                   {p.conditions.vendor_approved === false && <span className="rounded bg-slate-100 px-1.5 text-xs">unapproved vendors</span>}
                   {canManage && editing !== p.id && <Button variant="secondary" onClick={() => setEditing(p.id)}>Edit</Button>}
                   {canManage && editing !== p.id && (
-                    <Button variant="secondary" disabled={deactivate.isPending} onClick={() => window.confirm(`Deactivate "${p.name}"? New submissions will use the next matching policy.`) && deactivate.mutate(p.id)}>Deactivate</Button>
+                    <Button variant="secondary" disabled={deactivate.isPending} onClick={async () => {
+                      const ok = await confirm({ title: `Deactivate “${p.name}”?`, body: 'New submissions will use the next matching policy.', confirmLabel: 'Deactivate policy', destructive: true })
+                      if (ok) deactivate.mutate(p.id)
+                    }}>Deactivate</Button>
                   )}
                 </div>
                 <p className="text-slate-700">
@@ -216,6 +236,53 @@ export function ApprovalPoliciesPage() {
           </ul>
         </Card>
       ))}
+      {canManage && <DeactivatedPolicies activeKeys={new Set(q.data.map((p) => p.policy_key))} />}
     </section>
+  )
+}
+
+/** Deactivated policies can be restored (APR-13); superseded versions of active policies are not listed. */
+function DeactivatedPolicies({ activeKeys }: { activeKeys: Set<string> }) {
+  const qc = useQueryClient()
+  const confirm = useConfirm()
+  const toast = useToast()
+  const [open, setOpen] = useState(false)
+  const all = useQuery({
+    queryKey: ['approval-policies', 'with-inactive'],
+    queryFn: () => api.get<ApprovalPolicyView[]>('/approval-policies?include_inactive=true'),
+    enabled: open,
+  })
+  const restore = useMutation({
+    mutationFn: (id: string) => api.post(`/approval-policies/${id}/reactivate`),
+    onSuccess: () => {
+      toast('Policy restored. It applies to new submissions.')
+      return qc.invalidateQueries({ queryKey: ['approval-policies'] })
+    },
+  })
+  const latest = new Map<string, ApprovalPolicyView>()
+  for (const p of all.data ?? []) {
+    if (p.active || activeKeys.has(p.policy_key)) continue
+    const seen = latest.get(p.policy_key)
+    if (!seen || p.version > seen.version) latest.set(p.policy_key, p)
+  }
+  return (
+    <details className="rounded-lg border border-slate-200 bg-white p-4" onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary className="cursor-pointer font-medium">Deactivated policies</summary>
+      {all.isPending && open && <Loading />}
+      {all.isError && <ErrorState error={all.error} />}
+      {all.data && latest.size === 0 && <p className="mt-2 text-sm text-slate-600">No deactivated policies.</p>}
+      <ul className="mt-2 divide-y divide-slate-100">
+        {[...latest.values()].map((p) => (
+          <li key={p.id} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+            <strong>{p.name}</strong>
+            <span className="text-slate-500">{DOC_LABELS[p.document_type]} · v{p.version}</span>
+            <Button variant="secondary" disabled={restore.isPending} onClick={async () => {
+              if (await confirm({ title: `Restore “${p.name}”?`, body: 'It becomes active again for new submissions that match its conditions.', confirmLabel: 'Restore policy' })) restore.mutate(p.id)
+            }}>Restore</Button>
+          </li>
+        ))}
+      </ul>
+      {restore.isError && <ErrorState error={restore.error} />}
+    </details>
   )
 }
