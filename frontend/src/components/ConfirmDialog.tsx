@@ -1,3 +1,4 @@
+import { LockKeyhole, ShieldCheck, TriangleAlert } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 
 import { ConfirmContext, type ConfirmFn, type ConfirmOptions } from './confirmContext'
@@ -76,8 +77,12 @@ export function ConfirmDialog({
     }
   }
 
+  const Icon = destructive ? TriangleAlert : ShieldCheck
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-4 sm:items-center" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-ink-950/55 p-3 backdrop-blur-[3px] animate-fade-in sm:items-center sm:p-6"
+      onMouseDown={(e) => e.target === e.currentTarget && onCancel()}
+    >
       <div
         ref={panel}
         role="alertdialog"
@@ -85,34 +90,59 @@ export function ConfirmDialog({
         aria-labelledby={titleId}
         aria-describedby={body ? bodyId : undefined}
         onKeyDown={onKeyDown}
-        className="w-full max-w-md rounded-lg bg-white p-5 shadow-xl"
+        className="relative w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-surface-raised shadow-overlay ring-1 ring-black/5 animate-slide-up"
       >
-        <h2 id={titleId} className="text-lg font-semibold">
-          {title}
-        </h2>
-        {body && (
-          <div id={bodyId} className="mt-2 text-sm text-slate-700">
-            {body}
+        <span aria-hidden="true" className={`absolute inset-x-0 top-0 h-1 ${destructive ? 'bg-red-500' : 'bg-gradient-to-r from-brand-500 to-brand-700'}`} />
+        <div className="flex gap-4 px-5 pt-6 pb-5 sm:px-6">
+          <span
+            aria-hidden="true"
+            className={`flex size-11 shrink-0 items-center justify-center rounded-full ring-4 ${
+              destructive
+                ? 'bg-red-100 text-red-700 ring-red-50/60'
+                : 'bg-brand-100 text-brand-700 ring-brand-50 dark:bg-brand-900 dark:text-brand-200 dark:ring-brand-950'
+            }`}
+          >
+            <Icon className="size-5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 flex-1 pt-1">
+            <h2 id={titleId} className="text-lg leading-snug font-semibold tracking-tight break-words text-slate-900">
+              {title}
+            </h2>
+            {body && (
+              <div id={bodyId} className="mt-2 text-sm leading-relaxed break-words text-slate-600">
+                {body}
+              </div>
+            )}
           </div>
-        )}
-        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <button
-            ref={cancelRef}
-            type="button"
-            onClick={onCancel}
-            className="min-h-11 rounded border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 sm:min-h-0"
-          >
-            {cancelLabel}
-          </button>
-          <button
-            ref={confirmRef}
-            type="button"
-            onClick={onConfirm}
-            data-testid="confirm-dialog-confirm"
-            className={`min-h-11 rounded px-4 py-2 text-sm font-medium text-white sm:min-h-0 ${destructive ? 'bg-red-700 hover:bg-red-800' : 'bg-blue-700 hover:bg-blue-800'}`}
-          >
-            {confirmLabel}
-          </button>
+        </div>
+        <div className="flex flex-col gap-3 border-t border-slate-200 bg-slate-50 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <p className="flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-slate-500">
+            <LockKeyhole className="size-3.5 shrink-0" aria-hidden="true" />
+            Recorded in the audit log
+          </p>
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <button
+              ref={cancelRef}
+              type="button"
+              onClick={onCancel}
+              className="min-h-11 rounded-lg border border-slate-300 bg-surface px-4 py-2 text-sm font-medium text-slate-800 shadow-sm transition-colors hover:border-slate-400 hover:bg-slate-100 sm:min-h-9"
+            >
+              {cancelLabel}
+            </button>
+            <button
+              ref={confirmRef}
+              type="button"
+              onClick={onConfirm}
+              data-testid="confirm-dialog-confirm"
+              className={`min-h-11 rounded-lg px-4 py-2 text-sm font-semibold text-balance text-white shadow-sm transition-colors sm:min-h-9 ${
+                destructive
+                  ? 'bg-red-600 hover:bg-red-700 active:bg-red-800 dark:bg-red-400 dark:hover:bg-red-300 dark:active:bg-red-200'
+                  : 'bg-brand-600 hover:bg-brand-700 active:bg-brand-800'
+              }`}
+            >
+              {confirmLabel}
+            </button>
+          </div>
         </div>
       </div>
     </div>

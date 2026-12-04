@@ -345,7 +345,7 @@ def eligible_users(db: Session, request: ApprovalRequest, step: int) -> list[Use
 
 
 def entity_label(db: Session, request: ApprovalRequest) -> str:
-    """Human record label, e.g. "PO PO-2026-0008" or "Invoice INV-1"."""
+    """Human record label, e.g. "Purchase order PO-2026-0008" or "Invoice INV-1"."""
     org = request.organization_id
     if request.entity_type is ApprovalEntity.PURCHASE_ORDER:
         number = db.scalar(
@@ -353,7 +353,7 @@ def entity_label(db: Session, request: ApprovalRequest) -> str:
                 PurchaseOrder.organization_id == org, PurchaseOrder.id == request.entity_id
             )
         )
-        return f"PO {number}" if number else "Purchase order"
+        return f"Purchase order {number}" if number else "Purchase order"
     if request.entity_type is ApprovalEntity.REQUISITION:
         number = db.scalar(
             select(Requisition.requisition_number).where(

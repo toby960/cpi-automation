@@ -79,7 +79,7 @@ describe('AppShell', () => {
       { me },
     )
     const menu = screen.getByRole('button', { name: 'Menu' })
-    const nav = document.getElementById('main-nav')!
+    const nav = document.getElementById('main-nav-panel')!
     expect(menu).toHaveAttribute('aria-expanded', 'false')
     expect(menu.getAttribute('aria-controls')).toContain('main-nav')
     expect(nav.className).toMatch(/(^| )hidden( |$)/)

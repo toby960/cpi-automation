@@ -1,8 +1,9 @@
+import { CheckCircle2, CircleMinus, Store } from 'lucide-react'
 import { useState } from 'react'
 
 import type { FieldSpec, FormValues } from '../../components/forms'
 import { ResourceDetailPage } from '../../components/ResourceDetailPage'
-import { ResourceListPage } from '../../components/ResourceListPage'
+import { FilterSelect, ResourceListPage } from '../../components/ResourceListPage'
 import { StatusBadge } from '../../components/ui'
 import type { Vendor } from '../../lib/api/types'
 import { useMe } from '../../lib/auth/session'
@@ -14,17 +15,17 @@ const STATUS_OPTIONS = ['pending', 'active', 'suspended', 'archived'].map((s) =>
 }))
 
 const FIELDS: FieldSpec[] = [
-  { name: 'vendor_code', label: 'Vendor code', required: true, maxLength: 40 },
-  { name: 'display_name', label: 'Display name', required: true, maxLength: 200 },
-  { name: 'legal_name', label: 'Legal name', required: true, maxLength: 300 },
-  { name: 'status', label: 'Status', type: 'select', required: true, options: STATUS_OPTIONS },
-  { name: 'contact_name', label: 'Contact name', maxLength: 200 },
-  { name: 'contact_email', label: 'Contact email', type: 'email', maxLength: 320 },
-  { name: 'contact_phone', label: 'Contact phone', maxLength: 50 },
-  { name: 'payment_terms', label: 'Payment terms', maxLength: 50, help: 'e.g. Net 30' },
-  { name: 'approved_vendor', label: 'Approved vendor', type: 'checkbox' },
-  { name: 'external_accounting_id', label: 'Accounting system ID', maxLength: 200 },
-  { name: 'remit_to_address', label: 'Remit-to address', type: 'textarea', maxLength: 5000 },
+  { name: 'vendor_code', label: 'Vendor code', required: true, maxLength: 40, section: 'Identity', placeholder: 'e.g. V-STEEL-01' },
+  { name: 'display_name', label: 'Display name', required: true, maxLength: 200, section: 'Identity' },
+  { name: 'legal_name', label: 'Legal name', required: true, maxLength: 300, section: 'Identity' },
+  { name: 'status', label: 'Status', type: 'select', required: true, options: STATUS_OPTIONS, section: 'Identity' },
+  { name: 'approved_vendor', label: 'Approved vendor', type: 'checkbox', section: 'Identity', help: 'Only approved vendors can receive RFQs and purchase orders.' },
+  { name: 'contact_name', label: 'Contact name', maxLength: 200, section: 'Contact' },
+  { name: 'contact_email', label: 'Contact email', type: 'email', maxLength: 320, section: 'Contact' },
+  { name: 'contact_phone', label: 'Contact phone', maxLength: 50, section: 'Contact' },
+  { name: 'payment_terms', label: 'Payment terms', maxLength: 50, help: 'e.g. Net 30', section: 'Payment' },
+  { name: 'external_accounting_id', label: 'Accounting system ID', maxLength: 200, section: 'Payment' },
+  { name: 'remit_to_address', label: 'Remit-to address', type: 'textarea', maxLength: 5000, section: 'Payment' },
 ]
 
 /** Payment details (remit-to, accounting ID) are owner/finance only (SEC-05); others never send them. */
@@ -57,6 +58,8 @@ export function VendorsPage() {
     <ResourceListPage<Vendor>
       title="Vendors"
       itemLabel="vendor"
+      icon={Store}
+      subtitle="Suppliers and subcontractors. Only active, approved vendors can be sent RFQs and purchase orders."
       rowLabel={(v) => `${v.vendor_code} · ${v.display_name}`}
       resource="vendors"
       searchLabel="Search code or name"
@@ -66,29 +69,14 @@ export function VendorsPage() {
       detailPath={(v) => `/vendors/${v.id}`}
       extraParams={status ? { status } : undefined}
       emptyText="No vendors match."
-      filters={
-        <label className="text-sm">
-          <span className="block font-medium text-slate-700">Status</span>
-          <select
-            className="mt-1 min-h-11 rounded border border-slate-300 px-2 py-1.5 md:min-h-0"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="">All</option>
-            {STATUS_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      }
+      filters={<FilterSelect label="Status" value={status} onChange={setStatus} options={STATUS_OPTIONS} />}
       columns={[
         { header: 'Vendor', cell: (v) => <span className="line-clamp-2 [overflow-wrap:anywhere]" title={v.display_name}>{v.display_name}</span> },
-        { header: 'Code', cell: (v) => v.vendor_code, nowrap: true },
+        { header: 'Code', cell: (v) => <span className="tabular-nums">{v.vendor_code}</span>, nowrap: true },
         { header: 'Status', cell: (v) => <StatusBadge status={v.status} />, nowrap: true },
-        { header: 'Approved', cell: (v) => (v.approved_vendor ? 'Yes' : 'No') },
-        { header: 'Terms', cell: (v) => v.payment_terms ?? '—' },
+        { header: 'Approved', nowrap: true, cell: (v) => <ApprovedMark approved={v.approved_vendor} /> },
+        { header: 'Terms', hideBelow: 'md', nowrap: true, cell: (v) => v.payment_terms ?? '—' },
+        { header: 'Contact', hideBelow: 'lg', cell: (v) => (v.contact_name || v.contact_email ? <span className="block min-w-0"><span className="block">{v.contact_name ?? '—'}</span>{v.contact_email && <span className="block text-xs text-slate-500">{v.contact_email}</span>}</span> : '—') },
       ]}
     />
   )
@@ -100,10 +88,12 @@ export function VendorDetailPage() {
     <ResourceDetailPage<Vendor>
       resource="vendors"
       backLabel="Vendors"
+      icon={Store}
+      eyebrow="Vendor"
       title={(v) => v.display_name}
       subtitle={(v) => (
         <span className="flex items-center gap-2">
-          {v.vendor_code} <StatusBadge status={v.status} />
+          <span className="font-medium text-slate-700 tabular-nums">{v.vendor_code}</span> <StatusBadge status={v.status} />
         </span>
       )}
       managePermission="vendors:manage"
@@ -111,7 +101,7 @@ export function VendorDetailPage() {
       toFormValues={toValues}
       details={(v) => [
         ['Legal name', v.legal_name],
-        ['Approved vendor', v.approved_vendor ? 'Yes' : 'No'],
+        ['Approved vendor', <ApprovedMark key="a" approved={v.approved_vendor} />],
         ['Contact', v.contact_name],
         ['Email', v.contact_email],
         ['Phone', v.contact_phone],
@@ -122,5 +112,20 @@ export function VendorDetailPage() {
         ['Last updated', formatDate(v.updated_at)],
       ]}
     />
+  )
+}
+
+/** Approval as text plus an icon (never colour alone). */
+function ApprovedMark({ approved }: { approved: boolean }) {
+  return approved ? (
+    <span className="inline-flex items-center gap-1.5 text-green-700">
+      <CheckCircle2 className="size-4" aria-hidden="true" />
+      Yes
+    </span>
+  ) : (
+    <span className="inline-flex items-center gap-1.5 text-slate-500">
+      <CircleMinus className="size-4" aria-hidden="true" />
+      No
+    </span>
   )
 }

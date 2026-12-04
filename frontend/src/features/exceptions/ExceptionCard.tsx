@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertOctagon, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Hourglass, Info, Lightbulb, Lock, type LucideIcon, Mail, ReceiptText, Send, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -9,6 +10,8 @@ import { api } from '../../lib/api/client'
 import { ROLE_LABELS, type Role, type WorkException } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
 import { formatDate, formatMoney, humanize, prettyText } from '../../lib/formatting/format'
+import { Avatar, inputCls } from '../invoices/kit'
+import { relativeDay } from '../invoices/kitUtils'
 
 const RESOLUTION_LABELS: Record<string, string> = {
   variance_accepted: 'Accept variance (finance)',
@@ -18,12 +21,12 @@ const RESOLUTION_LABELS: Record<string, string> = {
   resolved_externally: 'Resolved externally (then re-run matching)',
 }
 
-const SEVERITY_TONE: Record<string, string> = {
-  critical: 'border-red-400',
-  high: 'border-red-300',
-  medium: 'border-amber-300',
-  low: 'border-slate-300',
-  info: 'border-slate-200',
+const SEVERITY: Record<string, { bar: string; tile: string; pill: string; Icon: LucideIcon; label: string }> = {
+  critical: { bar: 'bg-red-600', tile: 'bg-red-100 text-red-700', pill: 'bg-red-50 text-red-800 ring-red-600/25', Icon: AlertOctagon, label: 'Critical' },
+  high: { bar: 'bg-red-500', tile: 'bg-red-50 text-red-700', pill: 'bg-red-50 text-red-800 ring-red-600/20', Icon: AlertOctagon, label: 'High' },
+  medium: { bar: 'bg-amber-500', tile: 'bg-amber-50 text-amber-700', pill: 'bg-amber-50 text-amber-800 ring-amber-600/25', Icon: AlertTriangle, label: 'Medium' },
+  low: { bar: 'bg-slate-400', tile: 'bg-slate-100 text-slate-600', pill: 'bg-slate-100 text-slate-700 ring-slate-500/20', Icon: Info, label: 'Low' },
+  info: { bar: 'bg-slate-300', tile: 'bg-slate-100 text-slate-600', pill: 'bg-slate-100 text-slate-700 ring-slate-500/20', Icon: Info, label: 'Info' },
 }
 
 /** One exception with its evidence and the resolutions this user may apply. */
@@ -35,7 +38,10 @@ export function ExceptionCard({ exc, showEntity = false, note }: { exc: WorkExce
   // A financial resolution is never pre-selected: the user must choose one (UI-18).
   const [code, setCode] = useState('')
   const [notes, setNotes] = useState('')
+  // In the queue the work area starts folded so the list stays scannable; on the invoice it is open.
+  const [expanded, setExpanded] = useState(!showEntity)
   const open = ['open', 'assigned', 'waiting_external'].includes(exc.status)
+  const sev = SEVERITY[exc.severity] ?? SEVERITY.info!
   const refresh = () => qc.invalidateQueries({ predicate: (q) => ['invoices', 'exceptions'].includes(String(q.queryKey[0])) })
   const resolve = useMutation({
     mutationFn: () => api.post(`/exceptions/${exc.id}/resolve`, { resolution_code: code, notes }),
@@ -51,82 +57,144 @@ export function ExceptionCard({ exc, showEntity = false, note }: { exc: WorkExce
       return refresh()
     },
   })
+  const age = relativeDay(exc.created_at)
 
   return (
-    <article className={`min-w-0 rounded-lg border-l-4 border border-slate-200 bg-white p-4 ${SEVERITY_TONE[exc.severity] ?? ''}`} aria-label={exc.title}>
-      <header className="flex flex-wrap items-center gap-2">
-        <h3 className="font-semibold break-words">{prettyText(exc.title)}</h3>
-        <StatusBadge status={exc.status} />
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-xs">Severity: {exc.severity}</span>
-        {exc.overdue && <span className="rounded bg-red-100 px-2 py-0.5 text-xs text-red-900">Overdue</span>}
-        {exc.amount_at_risk && <span className="text-sm text-slate-700">At risk {formatMoney(exc.amount_at_risk)}</span>}
-      </header>
-      {showEntity && exc.entity_type === 'invoice' && (
-        <p className="mt-1 text-sm">
-          <Link to={`/invoices/${exc.entity_id}`} className="text-blue-800 underline">{exc.entity_label ?? 'Invoice'}</Link>
-          {exc.vendor_name && <span className="text-slate-600"> · {exc.vendor_name}</span>}
+    <article
+      className={`relative min-w-0 overflow-hidden rounded-xl border bg-surface shadow-card transition-shadow hover:shadow-raised animate-fade-in ${open ? 'border-slate-200' : 'border-slate-200 opacity-90'}`}
+      aria-label={exc.title}
+    >
+      <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${open ? sev.bar : 'bg-slate-300'}`} />
+      <div className="p-4 pl-5 sm:p-5 sm:pl-6">
+        <header className="flex flex-wrap items-start gap-3">
+          <span className={`flex size-9 shrink-0 items-center justify-center rounded-lg ${open ? sev.tile : 'bg-green-50 text-green-700'}`}>
+            {open ? <sev.Icon className="size-[18px]" aria-hidden="true" /> : <CheckCircle2 className="size-[18px]" aria-hidden="true" />}
+          </span>
+          <div className="min-w-0 flex-1 basis-56">
+            <h3 className="font-semibold break-words text-slate-900">{prettyText(exc.title)}</h3>
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <StatusBadge status={exc.status} />
+              <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${sev.pill}`}>Severity: {exc.severity}</span>
+              {exc.overdue && <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white dark:bg-red-500"><Clock className="size-3" aria-hidden="true" />Overdue</span>}
+              {exc.blocking && open && <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700"><Lock className="size-3" aria-hidden="true" />Blocks approval</span>}
+            </div>
+            {showEntity && exc.entity_type === 'invoice' && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-1.5 text-sm">
+                <ReceiptText className="size-4 text-slate-400" aria-hidden="true" />
+                <Link to={`/invoices/${exc.entity_id}`} className="font-medium text-brand-700 hover:underline dark:text-brand-300">{exc.entity_label ?? 'Invoice'}</Link>
+                {exc.vendor_name && <span className="text-slate-600"> · {exc.vendor_name}</span>}
+              </p>
+            )}
+          </div>
+          {exc.amount_at_risk && (
+            <div className="ml-auto text-right">
+              <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">At risk</p>
+              <p className={`text-lg font-semibold tabular-nums ${open ? 'text-slate-900' : 'text-slate-500 line-through decoration-slate-400'}`}>{formatMoney(exc.amount_at_risk)}</p>
+            </div>
+          )}
+        </header>
+
+        {note && <p className="mt-3 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900 ring-1 ring-amber-200">{note}</p>}
+        <p className="mt-3 text-sm break-words text-slate-700">{prettyText(exc.description)}</p>
+        {exc.recommended_action && open && (
+          <p className="mt-3 flex gap-2 rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-900 dark:bg-brand-950 dark:text-brand-100">
+            <Lightbulb className="mt-0.5 size-4 shrink-0 text-brand-600 dark:text-brand-300" aria-hidden="true" />
+            <span><strong>Next step:</strong> {prettyText(exc.recommended_action)}</span>
+          </p>
+        )}
+        <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+          {exc.assigned_to_name ? <Avatar name={exc.assigned_to_name} size="sm" /> : null}
+          <span>
+            Raised {formatDate(exc.created_at)}{age && age !== 'today' ? ` (${age})` : ''} by the matching rules{exc.due_at && open ? ` · due ${formatDate(exc.due_at)}` : ''}
+            {exc.assigned_to_name ? ` · assigned to ${exc.assigned_to_name}` : open ? ' · unassigned' : ''}
+          </span>
         </p>
-      )}
-      {note && <p className="mt-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{note}</p>}
-      <p className="mt-2 text-sm break-words">{prettyText(exc.description)}</p>
-      {exc.recommended_action && open && <p className="mt-1 text-sm text-slate-700"><strong>Next step:</strong> {prettyText(exc.recommended_action)}</p>}
-      <p className="mt-1 text-xs text-slate-500">
-        Raised {formatDate(exc.created_at)} by the matching rules{exc.due_at && open ? ` · due ${formatDate(exc.due_at)}` : ''}
-        {exc.assigned_to_name ? ` · assigned to ${exc.assigned_to_name}` : ''}
-      </p>
-      {!open && (
-        <p className="mt-2 text-sm text-slate-700">
-          {humanize(exc.resolution_code ?? exc.status)}{exc.resolution_notes ? `: ${exc.resolution_notes}` : ''}
-          {exc.resolved_at ? ` (${formatDate(exc.resolved_at)})` : ''}
-        </p>
-      )}
-      {open && canResolve && (
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          {exc.allowed_resolutions.length > 0 && (
-            <label className="w-full text-sm sm:w-auto">
-              <span className="block text-slate-700">Resolution</span>
-              <select className="mt-1 min-h-11 w-full min-w-0 rounded border border-slate-300 px-2 py-1.5 sm:w-auto md:min-h-0" value={code} onChange={(e) => setCode(e.target.value)}>
-                <option value="">Choose a resolution…</option>
-                {exc.allowed_resolutions.map((c) => <option key={c} value={c}>{RESOLUTION_LABELS[c] ?? humanize(c)}</option>)}
-              </select>
-            </label>
-          )}
-          <label className="w-full text-sm sm:w-auto">
-            <span className="block text-slate-700">Notes (required, at least 3 characters)</span>
-            <input className="mt-1 min-h-11 w-full rounded border border-slate-300 px-2 py-1.5 sm:w-72 md:min-h-0" value={notes} onChange={(e) => setNotes(e.target.value)} aria-describedby={`exc-hint-${exc.id}`} />
-          </label>
-          {exc.allowed_resolutions.length > 0 && (
-            <Button
-              disabled={!code || notes.trim().length < 3 || resolve.isPending}
-              onClick={async () => {
-                const label = RESOLUTION_LABELS[code] ?? humanize(code)
-                const ok = await confirm({
-                  title: `${label}?`,
-                  body: <>Exception “{prettyText(exc.title)}”{exc.entity_label ? <> on {exc.entity_label}</> : null}{exc.amount_at_risk ? <> ({formatMoney(exc.amount_at_risk)} at risk)</> : null}. Your notes are recorded in the audit trail.</>,
-                  confirmLabel: label.replace(/ \(.*\)$/, ''),
-                  destructive: code === 'duplicate_confirmed',
-                })
-                if (ok) resolve.mutate()
-              }}
-            >
-              Resolve
-            </Button>
-          )}
-          {exc.status !== 'waiting_external' && (
-            <Button variant="secondary" disabled={notes.trim().length < 3 || waiting.isPending} onClick={() => waiting.mutate()}>
-              Mark waiting on supplier/site
-            </Button>
-          )}
+        {!open && (
+          <p className="mt-3 flex items-start gap-2 rounded-lg bg-green-50 px-3 py-2 text-sm text-green-900">
+            <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-green-600" aria-hidden="true" />
+            <span>
+              {humanize(exc.resolution_code ?? exc.status)}{exc.resolution_notes ? `: ${exc.resolution_notes}` : ''}
+              {exc.resolved_at ? ` (${formatDate(exc.resolved_at)})` : ''}
+            </span>
+          </p>
+        )}
+      </div>
+
+      {open && canResolve && !expanded && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-5 py-2.5 sm:px-6">
+          <span className="flex items-center gap-2 text-xs text-slate-600">
+            {exc.assigned_to_name ? <><Avatar name={exc.assigned_to_name} size="sm" />{exc.assigned_to_name}</> : 'Nobody assigned yet'}
+          </span>
+          <Button variant="secondary" size="sm" icon={ChevronDown} aria-expanded={false} onClick={() => setExpanded(true)}>
+            Work on this exception
+          </Button>
         </div>
       )}
-      {open && canResolve && (!code || notes.trim().length < 3) && (
-        <p id={`exc-hint-${exc.id}`} className="mt-1 text-xs text-slate-500">
-          {exc.allowed_resolutions.length > 0 ? 'Choose a resolution and write a note (at least 3 characters) to enable Resolve.' : 'Write a note (at least 3 characters) to mark it waiting.'}
-        </p>
+      {open && canResolve && expanded && (
+        <div className="border-t border-slate-100 bg-slate-50/70 p-4 pl-5 sm:px-6">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <p className="text-xs font-semibold tracking-wide text-slate-500 uppercase">Resolve</p>
+            {showEntity && (
+              <Button variant="ghost" size="sm" icon={ChevronUp} aria-expanded onClick={() => setExpanded(false)}>Fold</Button>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)] lg:flex lg:flex-wrap lg:items-end">
+            {exc.allowed_resolutions.length > 0 && (
+              <label className="min-w-0 text-sm lg:w-64">
+                <span className="block font-medium text-slate-700">Resolution</span>
+                <select className={inputCls} value={code} onChange={(e) => setCode(e.target.value)}>
+                  <option value="">Choose a resolution…</option>
+                  {exc.allowed_resolutions.map((c) => <option key={c} value={c}>{RESOLUTION_LABELS[c] ?? humanize(c)}</option>)}
+                </select>
+              </label>
+            )}
+            <label className={`min-w-0 text-sm lg:min-w-64 lg:flex-1 ${exc.allowed_resolutions.length > 0 ? '' : 'sm:col-span-2'}`}>
+              <span className="block font-medium text-slate-700">Notes (required, at least 3 characters)</span>
+              <input className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} aria-describedby={`exc-hint-${exc.id}`} />
+            </label>
+            <div className="flex flex-wrap gap-2 sm:col-span-2 lg:col-span-1">
+              {exc.allowed_resolutions.length > 0 && (
+                <Button
+                  icon={Check}
+                  disabled={!code || notes.trim().length < 3 || resolve.isPending}
+                  onClick={async () => {
+                    const label = RESOLUTION_LABELS[code] ?? humanize(code)
+                    const ok = await confirm({
+                      title: `${label}?`,
+                      body: <>Exception “{prettyText(exc.title)}”{exc.entity_label ? <> on {exc.entity_label}</> : null}{exc.amount_at_risk ? <> ({formatMoney(exc.amount_at_risk)} at risk)</> : null}. Your notes are recorded in the audit trail.</>,
+                      confirmLabel: label.replace(/ \(.*\)$/, ''),
+                      destructive: code === 'duplicate_confirmed',
+                    })
+                    if (ok) resolve.mutate()
+                  }}
+                >
+                  Resolve
+                </Button>
+              )}
+              {exc.status !== 'waiting_external' && (
+                <Button variant="secondary" icon={Hourglass} disabled={notes.trim().length < 3 || waiting.isPending} onClick={() => waiting.mutate()}>
+                  Mark waiting on supplier/site
+                </Button>
+              )}
+            </div>
+          </div>
+          {(!code || notes.trim().length < 3) && (
+            <p id={`exc-hint-${exc.id}`} className="mt-2 text-xs text-slate-500">
+              {exc.allowed_resolutions.length > 0 ? 'Choose a resolution and write a note (at least 3 characters) to enable Resolve.' : 'Write a note (at least 3 characters) to mark it waiting.'}
+            </p>
+          )}
+          {(resolve.isError || waiting.isError) && <div className="mt-2"><ErrorState error={resolve.error ?? waiting.error} /></div>}
+          <div className="mt-3 flex flex-wrap items-start gap-x-4 gap-y-3 border-t border-slate-200/70 pt-3">
+            <AssignControl exc={exc} onDone={refresh} />
+            {(exc.supplier_contact_allowed ?? Boolean(exc.vendor_id)) && <SupplierMessageControl exc={exc} open={open} onDone={refresh} />}
+          </div>
+        </div>
       )}
-      {(resolve.isError || waiting.isError) && <ErrorState error={resolve.error ?? waiting.error} />}
-      {open && canResolve && <AssignControl exc={exc} onDone={refresh} />}
-      {canResolve && (exc.supplier_contact_allowed ?? Boolean(exc.vendor_id)) && <SupplierMessageControl exc={exc} open={open} onDone={refresh} />}
+      {!(open && canResolve) && canResolve && (exc.supplier_contact_allowed ?? Boolean(exc.vendor_id)) && (
+        <div className="border-t border-slate-100 px-5 py-3 sm:px-6">
+          <SupplierMessageControl exc={exc} open={open} onDone={refresh} />
+        </div>
+      )}
     </article>
   )
 }
@@ -138,21 +206,24 @@ function AssignControl({ exc, onDone }: { exc: WorkException; onDone: () => void
     onSuccess: onDone,
   })
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm">
-      <label className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto">
-        <span className="text-slate-700">Assign to</span>
-        <select
-          aria-label={`Assign ${exc.title}`}
-          className="min-h-11 w-full min-w-0 rounded border border-slate-300 px-2 py-1 sm:w-auto md:min-h-0"
-          value={exc.assigned_to_user_id ?? ''}
-          disabled={assign.isPending}
-          onChange={(e) => assign.mutate(e.target.value || null)}
-        >
-          <option value="">Unassigned</option>
-          {people.data?.map((p) => <option key={p.user_id} value={p.user_id}>{p.full_name} ({ROLE_LABELS[p.role as Role] ?? humanize(p.role)})</option>)}
-        </select>
+    <div className="min-w-0 text-sm">
+      <label className="flex min-w-0 flex-wrap items-center gap-2">
+        <span className="font-medium text-slate-700">Assign to</span>
+        <span className="flex min-w-0 items-center gap-2">
+          {exc.assigned_to_name && <Avatar name={exc.assigned_to_name} size="sm" />}
+          <select
+            aria-label={`Assign ${exc.title}`}
+            className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-surface px-2 py-1 text-sm sm:w-auto md:min-h-8"
+            value={exc.assigned_to_user_id ?? ''}
+            disabled={assign.isPending}
+            onChange={(e) => assign.mutate(e.target.value || null)}
+          >
+            <option value="">Unassigned</option>
+            {people.data?.map((p) => <option key={p.user_id} value={p.user_id}>{p.full_name} ({ROLE_LABELS[p.role as Role] ?? humanize(p.role)})</option>)}
+          </select>
+        </span>
       </label>
-      {assign.isError && <ErrorState error={assign.error} />}
+      {assign.isError && <div className="mt-2"><ErrorState error={assign.error} /></div>}
     </div>
   )
 }
@@ -182,27 +253,54 @@ function SupplierMessageControl({ exc, open, onDone }: { exc: WorkException; ope
       onDone()
     },
   })
+  const row = 'flex min-w-0 items-center gap-3 border-b border-slate-200 px-4'
+  const bare = 'min-h-11 w-full min-w-0 border-0 bg-transparent py-2 text-sm text-slate-900 focus-visible:outline-offset-0 md:min-h-10'
   return (
-    <div className="mt-2 text-sm">
+    <div className={`min-w-0 text-sm ${editing ? 'basis-full' : ''}`}>
       {history.data && history.data.length > 0 && (
-        <ul className="mb-2 space-y-0.5 text-xs text-slate-600" aria-label="Messages to supplier">
-          {history.data.map((c) => <li key={c.id}>{formatDate(c.created_at)} · to {c.recipient} · “{c.subject}” · {humanize(c.status)}{c.provider === 'mock' ? ' (mock email: recorded, not delivered)' : ''}</li>)}
+        <ul className="mb-3 space-y-1.5" aria-label="Messages to supplier">
+          {history.data.map((c) => (
+            <li key={c.id} className="flex min-w-0 items-start gap-2 rounded-lg bg-surface px-3 py-2 text-xs text-slate-600 ring-1 ring-slate-200">
+              <Mail className="mt-0.5 size-3.5 shrink-0 text-slate-400" aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                <span className="font-medium text-slate-800">“{c.subject}”</span> · to {c.recipient} · {formatDate(c.created_at)} · {humanize(c.status)}
+                {c.provider === 'mock' ? ' (mock email: recorded, not delivered)' : ''}
+              </span>
+            </li>
+          ))}
         </ul>
       )}
-      {open && !editing && <Button variant="secondary" disabled={draft.isPending} onClick={() => draft.mutate()}>Request clarification from supplier</Button>}
+      {open && !editing && (
+        <Button variant="secondary" icon={Mail} loading={draft.isPending} onClick={() => draft.mutate()}>Request clarification from supplier</Button>
+      )}
       {editing && (
-        <div className="space-y-2 rounded border border-slate-200 p-3">
-          <p className="text-xs text-slate-500">Drafted from a template (no AI). Review and edit before sending. The exception is then marked “waiting on supplier” and still blocks approval until it is resolved.</p>
-          <label className="block"><span className="block text-slate-700">To</span><input type="email" className="mt-1 w-full rounded border border-slate-300 px-2 py-1" value={msg.recipient} onChange={(e) => setMsg({ ...msg, recipient: e.target.value })} /></label>
-          <label className="block"><span className="block text-slate-700">Subject</span><input className="mt-1 w-full rounded border border-slate-300 px-2 py-1" value={msg.subject} onChange={(e) => setMsg({ ...msg, subject: e.target.value })} /></label>
-          <label className="block"><span className="block text-slate-700">Message</span><textarea rows={8} className="mt-1 w-full rounded border border-slate-300 px-2 py-1 font-mono text-xs" value={msg.body} onChange={(e) => setMsg({ ...msg, body: e.target.value })} /></label>
-          <div className="flex gap-2">
-            <Button disabled={send.isPending || !msg.recipient.includes('@')} onClick={() => send.mutate()}>Send to supplier</Button>
-            <Button variant="secondary" onClick={() => setEditing(false)}>Cancel</Button>
+        <div className="overflow-hidden rounded-xl border border-slate-200 bg-surface shadow-raised animate-slide-up">
+          <div className="flex items-center justify-between gap-2 bg-ink-900 px-4 py-2.5 text-white">
+            <span className="flex items-center gap-2 text-sm font-medium"><Mail className="size-4 text-accent-400" aria-hidden="true" />New message to supplier</span>
+            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/80">Template draft · no AI</span>
+          </div>
+          <label className={row}>
+            <span className="w-14 shrink-0 text-slate-500">To</span>
+            <input type="email" className={bare} value={msg.recipient} onChange={(e) => setMsg({ ...msg, recipient: e.target.value })} />
+          </label>
+          <label className={row}>
+            <span className="w-14 shrink-0 text-slate-500">Subject</span>
+            <input className={`${bare} font-medium`} value={msg.subject} onChange={(e) => setMsg({ ...msg, subject: e.target.value })} />
+          </label>
+          <label className="block">
+            <span className="sr-only">Message</span>
+            <textarea rows={9} className="block w-full resize-y border-0 bg-transparent px-4 py-3 text-sm leading-relaxed text-slate-800 focus-visible:outline-offset-0" value={msg.body} onChange={(e) => setMsg({ ...msg, body: e.target.value })} />
+          </label>
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
+            <Button icon={Send} loading={send.isPending} disabled={!msg.recipient.includes('@')} onClick={() => send.mutate()}>Send to supplier</Button>
+            <Button variant="ghost" icon={X} onClick={() => setEditing(false)}>Cancel</Button>
+            <p className="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto sm:max-w-sm sm:text-right">
+              Review and edit before sending. The exception is then marked “waiting on supplier” and still blocks approval until it is resolved.
+            </p>
           </div>
         </div>
       )}
-      {(draft.isError || send.isError) && <ErrorState error={draft.error ?? send.error} />}
+      {(draft.isError || send.isError) && <div className="mt-2"><ErrorState error={draft.error ?? send.error} /></div>}
     </div>
   )
 }

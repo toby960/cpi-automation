@@ -1,3 +1,5 @@
+import { Hash } from 'lucide-react'
+
 import type { FieldSpec, FormValues } from '../../components/forms'
 import { ResourceDetailPage } from '../../components/ResourceDetailPage'
 import { ResourceListPage } from '../../components/ResourceListPage'
@@ -25,6 +27,8 @@ export function CostCodesPage() {
     <ResourceListPage<CostCode>
       title="Cost codes"
       itemLabel="cost code"
+      icon={Hash}
+      subtitle="The chart of cost codes used for budgets, purchase order lines and invoice coding."
       rowLabel={(c) => c.code}
       resource="cost-codes"
       searchLabel="Search code or name"
@@ -34,9 +38,9 @@ export function CostCodesPage() {
       detailPath={(c) => `/cost-codes/${c.id}`}
       emptyText="No cost codes match."
       columns={[
-        { header: 'Code', cell: (c) => c.code, nowrap: true },
+        { header: 'Code', cell: (c) => <span className="tabular-nums">{c.code}</span>, nowrap: true },
         { header: 'Name', cell: (c) => c.name },
-        { header: 'Category', cell: (c) => c.category ?? '—' },
+        { header: 'Category', hideBelow: 'sm', cell: (c) => c.category ?? '—' },
         { header: 'Status', nowrap: true, cell: (c) => <StatusBadge status={c.active ? 'active' : 'inactive'} /> },
       ]}
     />
@@ -48,6 +52,8 @@ export function CostCodeDetailPage() {
     <ResourceDetailPage<CostCode>
       resource="cost-codes"
       backLabel="Cost codes"
+      icon={Hash}
+      eyebrow="Cost code"
       title={(c) => `${c.code} · ${c.name}`}
       managePermission="cost_codes:manage"
       editFields={FIELDS}

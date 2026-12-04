@@ -23,6 +23,22 @@ def hash_password(password: str) -> str:
     return _hasher.hash(password)
 
 
+def hash_demo_password(password: str) -> str:
+    """Fictional demo accounts only (``make seed``): allows a short, easy password such as
+    ``123`` for local testing. Refused outside development/test, so it can never weaken a
+    real deployment; every other path keeps the minimum length."""
+    from app.core.config import AppEnv, get_settings
+
+    if len(password) < MIN_PASSWORD_LENGTH and get_settings().app_env not in (
+        AppEnv.DEVELOPMENT,
+        AppEnv.TEST,
+    ):
+        raise ValueError("Short demo passwords are allowed only in development or test")
+    if not password:
+        raise ValueError("The demo password cannot be empty")
+    return _hasher.hash(password)
+
+
 def verify_password(password_hash: str | None, password: str) -> bool:
     try:
         return _hasher.verify(password_hash or _DUMMY_HASH, password) and password_hash is not None

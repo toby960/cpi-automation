@@ -1,10 +1,38 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  AlarmClock,
+  Bell,
+  BellOff,
+  CheckCheck,
+  ClipboardCheck,
+  ClipboardList,
+  CloudAlert,
+  type LucideIcon,
+  ShieldAlert,
+  SlidersHorizontal,
+  UserPlus,
+} from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 
 import { api } from '../../lib/api/client'
 import type { AppNotification } from '../../lib/api/types'
-import { formatDate, prettyText } from '../../lib/formatting/format'
+import { formatDateTime, prettyText } from '../../lib/formatting/format'
+import { relativeTime } from './relativeTime'
+
+const KIND_ICONS: Record<string, { icon: LucideIcon; tone: string }> = {
+  approval_requested: { icon: ClipboardCheck, tone: 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300' },
+  approval_reminder: { icon: AlarmClock, tone: 'bg-amber-50 text-amber-700' },
+  approval_escalation: { icon: AlarmClock, tone: 'bg-red-50 text-red-700' },
+  export_failed: { icon: CloudAlert, tone: 'bg-red-50 text-red-700' },
+  vendor_payment_details_changed: { icon: ShieldAlert, tone: 'bg-red-50 text-red-700' },
+  requisition_ready: { icon: ClipboardList, tone: 'bg-brand-50 text-brand-700 dark:bg-brand-950 dark:text-brand-300' },
+  requisition_needs_information: { icon: ClipboardList, tone: 'bg-amber-50 text-amber-700' },
+  member_role_granted: { icon: UserPlus, tone: 'bg-green-50 text-green-700' },
+  policy_changed: { icon: SlidersHorizontal, tone: 'bg-slate-100 text-slate-600' },
+  control_settings_changed: { icon: SlidersHorizontal, tone: 'bg-slate-100 text-slate-600' },
+}
+const DEFAULT_KIND = { icon: Bell, tone: 'bg-slate-100 text-slate-600' }
 
 export function NotificationBell() {
   const qc = useQueryClient()
@@ -56,10 +84,23 @@ export function NotificationBell() {
         type="button"
         aria-expanded={open}
         aria-controls="notification-panel"
+        title="Notifications"
         onClick={() => setOpen((o) => !o)}
-        className="min-h-11 rounded border border-slate-300 px-3 py-1 text-sm hover:bg-slate-100 md:min-h-0"
+        className={`relative flex size-11 items-center justify-center rounded-lg border text-slate-600 transition-colors md:size-10 ${
+          open ? 'border-brand-300 bg-brand-50 text-brand-700 dark:border-brand-700 dark:bg-brand-950 dark:text-brand-300' : 'border-slate-200 bg-surface hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
+        }`}
       >
-        Notifications{unread > 0 && <span className="ml-1 rounded-full bg-red-600 px-1.5 text-xs text-white" data-testid="unread-count">{unread}</span>}
+        <Bell className="size-[18px]" aria-hidden="true" />
+        <span className="sr-only">Notifications</span>
+        {unread > 0 && (
+          <span
+            className="absolute -top-1.5 -right-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-600 px-1 text-[11px] leading-none font-semibold text-white tabular-nums ring-2 ring-surface"
+            data-testid="unread-count"
+          >
+            <span aria-hidden="true">{unread > 99 ? '99+' : unread}</span>
+            <span className="sr-only">{unread} unread</span>
+          </span>
+        )}
       </button>
       {open && (
         <div
@@ -68,36 +109,78 @@ export function NotificationBell() {
           tabIndex={-1}
           role="dialog"
           aria-label="Notifications"
-          className="absolute right-0 z-30 mt-2 w-[min(22rem,calc(100vw-2rem))] rounded-lg border border-slate-200 bg-white p-2 shadow-lg focus:outline-none"
+          className="absolute right-0 z-30 mt-2 w-[min(24rem,calc(100vw-2rem))] overflow-hidden rounded-xl border border-slate-200 bg-surface-raised shadow-overlay animate-slide-up focus:outline-none"
         >
-          <div className="flex items-center justify-between px-2 py-1">
-            <span className="font-medium">Notifications</span>
-            {unread > 0 && <button type="button" className="min-h-11 text-xs underline md:min-h-0" onClick={() => readAll.mutate()}>Mark all read</button>}
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-slate-900">Notifications</span>
+              {unread > 0 && (
+                <span className="rounded-full bg-accent-50 px-2 py-0.5 text-xs font-medium text-accent-700 dark:bg-accent-500/15 dark:text-accent-300">
+                  {unread} new
+                </span>
+              )}
+            </div>
+            {unread > 0 && (
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-brand-700 hover:bg-brand-50 md:min-h-8 dark:text-brand-300 dark:hover:bg-brand-950"
+                disabled={readAll.isPending}
+                onClick={() => readAll.mutate()}
+              >
+                <CheckCheck className="size-3.5" aria-hidden="true" />
+                Mark all read
+              </button>
+            )}
           </div>
           {unread > shown && (
-            <p className="px-2 pb-1 text-xs text-slate-600">
+            <p className="border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs text-slate-600">
               {unread} unread; showing the latest {shown}. Use “Mark all read” once you have caught up.
             </p>
           )}
-          {query.data && query.data.items.length === 0 && <p className="p-2 text-sm text-slate-600">Nothing yet.</p>}
-          <ul className="max-h-96 overflow-y-auto">
-            {query.data?.items.map((n) => (
-              <li key={n.id} className={`rounded p-2 text-sm ${n.read_at ? 'text-slate-600' : 'bg-blue-50'}`}>
-                <Link
-                  to={n.link ?? '/'}
-                  className="font-medium underline"
-                  onClick={() => {
-                    setOpen(false)
-                    if (!n.read_at) read.mutate(n.id)
-                  }}
-                >
-                  {prettyText(n.title)}
-                </Link>
-                <p className="text-xs">{prettyText(n.body)}</p>
-                <p className="text-xs text-slate-500">{formatDate(n.created_at)}</p>
-              </li>
-            ))}
-          </ul>
+          {query.isPending && <p className="px-4 py-6 text-center text-sm text-slate-500">Loading…</p>}
+          {query.isError && <p className="px-4 py-6 text-center text-sm text-red-700">Notifications could not be loaded.</p>}
+          {query.data && query.data.items.length === 0 && (
+            <div className="flex flex-col items-center gap-2 px-6 py-10 text-center">
+              <span className="flex size-11 items-center justify-center rounded-full bg-slate-100 text-slate-500">
+                <BellOff className="size-5" aria-hidden="true" />
+              </span>
+              <p className="text-sm font-medium text-slate-900">You are all caught up</p>
+              <p className="text-xs text-slate-500">Approval requests, reminders and export problems appear here.</p>
+            </div>
+          )}
+          {query.data && query.data.items.length > 0 && (
+            <ul className="max-h-[26rem] divide-y divide-slate-100 overflow-y-auto">
+              {query.data.items.map((n) => {
+                const { icon: Icon, tone } = KIND_ICONS[n.kind] ?? DEFAULT_KIND
+                const isUnread = !n.read_at
+                return (
+                  <li key={n.id} className="relative">
+                    <Link
+                      to={n.link ?? '/'}
+                      className={`flex gap-3 px-4 py-3 transition-colors hover:bg-slate-50 focus-visible:-outline-offset-2 ${isUnread ? 'bg-brand-50/70 dark:bg-brand-950/50' : ''}`}
+                      onClick={() => {
+                        setOpen(false)
+                        if (isUnread) read.mutate(n.id)
+                      }}
+                    >
+                      <span className={`mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg ${tone}`}>
+                        <Icon className="size-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className={`block text-sm ${isUnread ? 'font-semibold text-slate-900' : 'font-medium text-slate-700'}`}>{prettyText(n.title)}</span>
+                        <span className="mt-0.5 block text-xs text-slate-600">{prettyText(n.body)}</span>
+                        <span className="mt-1 block text-[11px] text-slate-500" title={formatDateTime(n.created_at)}>
+                          {relativeTime(n.created_at)}
+                          {isUnread && <span className="sr-only"> · unread</span>}
+                        </span>
+                      </span>
+                      {isUnread && <span aria-hidden="true" className="mt-2 size-2 shrink-0 rounded-full bg-accent-500" />}
+                    </Link>
+                  </li>
+                )
+              })}
+            </ul>
+          )}
         </div>
       )}
     </div>

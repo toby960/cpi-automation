@@ -22,7 +22,7 @@ from app.core.permissions import Role
 from app.modules.approvals import backfill as approvals_backfill
 from app.modules.audit.models import ActorType
 from app.modules.audit.service import record_audit
-from app.modules.auth.security import hash_password, verify_password
+from app.modules.auth.security import hash_demo_password, verify_password
 from app.modules.organizations.models import Organization, OrganizationMembership
 from app.modules.users.models import User
 from app.seed.accounting import seed_accounting
@@ -107,12 +107,12 @@ def _user(
     report.note(user is None)
     if user is None:
         user = User(
-            email=spec.email, full_name=spec.full_name, password_hash=hash_password(password)
+            email=spec.email, full_name=spec.full_name, password_hash=hash_demo_password(password)
         )
         db.add(user)
         db.flush()
     elif not verify_password(user.password_hash, password):
-        user.password_hash = hash_password(password)
+        user.password_hash = hash_demo_password(password)
 
     membership = db.scalars(
         select(OrganizationMembership).where(

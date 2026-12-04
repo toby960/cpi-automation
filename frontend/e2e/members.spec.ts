@@ -30,7 +30,7 @@ test('owner invites a person who sets a password and signs in with the right rol
   await page.getByLabel('Repeat password').fill('ivy-strong-passphrase')
   await page.getByRole('button', { name: 'Join organization' }).click()
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible()
-  await expect(page.getByText('Auditor (read-only)')).toBeVisible()
+  await expect(page.getByText('Auditor (read-only)', { exact: true })).toBeVisible()
 
   // The link cannot be used twice.
   await page.context().clearCookies()

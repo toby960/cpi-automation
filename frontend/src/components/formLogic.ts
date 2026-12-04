@@ -8,6 +8,31 @@ export interface FieldSpec {
   maxLength?: number
   options?: { value: string; label: string }[]
   help?: string
+  /** Optional section heading; consecutive fields with the same section are grouped in a fieldset. */
+  section?: string
+  /** Optional placeholder text (never a substitute for the label). */
+  placeholder?: string
+}
+
+/**
+ * Shared control styling (design system: labels above fields, 44 px controls on phones,
+ * 16 px text on phones so iOS does not zoom, brand focus ring, red border when invalid).
+ */
+export const CONTROL_CLASS =
+  'block min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-surface px-3 py-2 text-base text-slate-900 shadow-sm transition-[border-color,box-shadow] duration-150 placeholder:text-slate-400 hover:border-slate-400 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/20 focus:outline-none focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-slate-50 disabled:opacity-70 aria-[invalid=true]:border-red-500 aria-[invalid=true]:ring-red-500/15 sm:text-sm md:min-h-10'
+
+export const LABEL_CLASS = 'block text-sm font-medium text-slate-700'
+
+/** Group consecutive fields by their `section` (fields without one share an untitled group). */
+export function groupSections(fields: FieldSpec[]): { title: string | null; fields: FieldSpec[] }[] {
+  const out: { title: string | null; fields: FieldSpec[] }[] = []
+  for (const f of fields) {
+    const title = f.section ?? null
+    const last = out[out.length - 1]
+    if (last && last.title === title) last.fields.push(f)
+    else out.push({ title, fields: [f] })
+  }
+  return out
 }
 
 export type FormValues = Record<string, string | boolean>

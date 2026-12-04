@@ -1,3 +1,5 @@
+import { Boxes } from 'lucide-react'
+
 import type { FieldSpec, FormValues } from '../../components/forms'
 import { ResourceDetailPage } from '../../components/ResourceDetailPage'
 import { ResourceListPage } from '../../components/ResourceListPage'
@@ -27,6 +29,8 @@ export function MaterialsPage() {
     <ResourceListPage<Material>
       title="Materials"
       itemLabel="material"
+      icon={Boxes}
+      subtitle="Catalogue items used on requisitions and purchase orders. Vendor descriptions are matched to these."
       rowLabel={(m) => m.sku_or_code}
       resource="materials"
       searchLabel="Search code or name"
@@ -36,10 +40,10 @@ export function MaterialsPage() {
       detailPath={(m) => `/materials/${m.id}`}
       emptyText="No materials match."
       columns={[
-        { header: 'Code', cell: (m) => m.sku_or_code, nowrap: true },
+        { header: 'Code', cell: (m) => <span className="tabular-nums">{m.sku_or_code}</span>, nowrap: true },
         { header: 'Name', cell: (m) => m.name },
-        { header: 'Category', cell: (m) => m.category ?? '—' },
-        { header: 'Unit', cell: (m) => m.default_unit },
+        { header: 'Category', hideBelow: 'md', cell: (m) => m.category ?? '—' },
+        { header: 'Unit', nowrap: true, cell: (m) => <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-700">{m.default_unit}</span> },
         { header: 'Status', nowrap: true, cell: (m) => <StatusBadge status={m.active ? 'active' : 'inactive'} /> },
       ]}
     />
@@ -51,6 +55,8 @@ export function MaterialDetailPage() {
     <ResourceDetailPage<Material>
       resource="materials"
       backLabel="Materials"
+      icon={Boxes}
+      eyebrow="Material"
       title={(m) => m.name}
       subtitle={(m) => m.sku_or_code}
       managePermission="materials:manage"
