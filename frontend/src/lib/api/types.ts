@@ -271,7 +271,22 @@ export interface PerformanceReport {
   ai_prompt_tokens: number
   ai_completion_tokens: number
   extraction_review_rate: Rate
+  ai_by_feature: AiFeatureUsage[]
   note: string
+}
+
+export interface AiFeatureUsage {
+  feature: string
+  label: string
+  suggestions: number
+  by_source: { rules: number; alias: number; ai: number }
+  accepted: number
+  rejected: number
+  expired: number
+  paid_calls: number
+  prompt_tokens: number
+  completion_tokens: number
+  acceptance_percent: string | null
 }
 
 export type DocumentType =

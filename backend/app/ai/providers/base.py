@@ -40,7 +40,20 @@ class ProviderResult:
     usage: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class TaskRequest:
+    """A small structured AI task (AI_OPPORTUNITIES_PLAN.md §3.1).
+
+    ``input`` holds only the facts the task needs (no tenant identifiers, no raw
+    documents). The task definition (prompt, output schema) lives in ``app.ai.tasks``."""
+
+    task: str
+    input: dict[str, Any]
+
+
 class LLMProvider(Protocol):
     name: str
 
     def extract(self, request: ExtractionRequest) -> ProviderResult: ...
+
+    def run_task(self, request: TaskRequest) -> ProviderResult: ...

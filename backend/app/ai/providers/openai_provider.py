@@ -21,8 +21,10 @@ from app.ai.providers.base import (
     ProviderPermanentError,
     ProviderResult,
     ProviderTransientError,
+    TaskRequest,
 )
 from app.ai.schemas.extraction import SCHEMAS, strict_json_schema
+from app.ai.tasks import TASKS, system_prompt, user_content
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,9 @@ class OpenAIProvider:
                 },
             },
         }
+        return self._complete(request_kwargs)
+
+    def _complete(self, request_kwargs: dict[str, Any]) -> ProviderResult:
         try:
             completion = self.client.chat.completions.create(**request_kwargs)
         except (openai.APITimeoutError, openai.APIConnectionError) as exc:
@@ -101,3 +106,25 @@ class OpenAIProvider:
                 "completion_tokens": completion.usage.completion_tokens,
             }
         return ProviderResult(provider=self.name, model=completion.model, raw=raw, usage=usage)
+
+    def run_task(self, request: TaskRequest) -> ProviderResult:
+        spec = TASKS.get(request.task)
+        if spec is None:
+            raise ProviderPermanentError("Unknown AI task")
+        return self._complete(
+            {
+                "model": self.model,
+                "messages": [
+                    {"role": "system", "content": system_prompt(spec)},
+                    {"role": "user", "content": user_content(spec, request.input)},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": spec.prompt_version.replace(".", "_").replace("-", "_"),
+                        "schema": strict_json_schema(spec.output),
+                        "strict": True,
+                    },
+                },
+            }
+        )

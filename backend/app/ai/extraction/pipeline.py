@@ -89,6 +89,13 @@ _NOT_AI_FIXABLE = (
 
 
 def ai_calls_today(db: Session, organization_id: uuid.UUID) -> int:
+    """Paid AI calls today for the shared daily cap: extraction plus AI suggestions."""
+    from app.modules.ai_assist.features import suggestion_calls_today
+
+    return extraction_calls_today(db, organization_id) + suggestion_calls_today(db, organization_id)
+
+
+def extraction_calls_today(db: Session, organization_id: uuid.UUID) -> int:
     start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     return int(
         db.scalar(

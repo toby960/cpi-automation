@@ -11,6 +11,7 @@ import type { DocumentDetail, InvoiceDetail, InvoiceSummary, MatchLineResult, Pa
 import { usePermission } from '../../lib/auth/session'
 import { formatDate, formatMoney, formatUnitPrice, humanize, qty } from '../../lib/formatting/format'
 import { ExportCard } from '../accounting/ExportCard'
+import { InvoiceAiPanel } from '../ai/AiPanels'
 import { ApprovalPanel } from '../approvals/ApprovalPanel'
 import { Timeline } from '../audit/AuditPages'
 import { DocumentPreview } from '../documents/DocumentPreview'
@@ -342,11 +343,14 @@ export function InvoiceDetailPage() {
     </>
   )
 
+  const aiPanel = <InvoiceAiPanel inv={d} editable={editable} onChanged={() => qc.invalidateQueries({ predicate: (q) => ['invoices', 'exceptions', 'timeline'].includes(String(q.queryKey[0])) })} />
+
+  const blockingOpen = openExc.filter((e) => e.blocking)
   const exceptionsBlock = openExc.length > 0 && (
     <section aria-label="Open exceptions" className="space-y-3">
       <h2 className="text-base font-semibold text-slate-900">
         Open exceptions ({openExc.length})
-        <span className="block text-sm font-normal text-slate-500 sm:ml-2 sm:inline">Approval is blocked until these are resolved</span>
+        <span className="block text-sm font-normal text-slate-500 sm:ml-2 sm:inline">{blockingOpen.length > 0 ? 'Approval is blocked until the blocking ones are resolved' : 'Advisory only: approval is not blocked'}</span>
       </h2>
       {openExc.map((e) => (
         <ExceptionCard
@@ -672,6 +676,7 @@ export function InvoiceDetailPage() {
           <div className="min-w-0 space-y-6">
             {banners}
             {exceptionsBlock}
+            {aiPanel}
             {correction}
             {approval}
             {exportCard}
@@ -691,6 +696,7 @@ export function InvoiceDetailPage() {
             {docOpen && docPanel}
             {banners}
             {exceptionsBlock}
+            {aiPanel}
             {correction}
             {matchCard}
             {linesCard}

@@ -3,6 +3,7 @@
 from app.core import idempotency as idempotency_models
 from app.core import sequences as sequence_models
 from app.modules.accounting import models as accounting_models
+from app.modules.ai_assist import models as ai_assist_models
 from app.modules.approvals import models as approval_models
 from app.modules.audit import models as audit_models
 from app.modules.auth import models as auth_models
@@ -24,6 +25,7 @@ from app.workers import models as worker_models
 
 __all__ = [
     "accounting_models",
+    "ai_assist_models",
     "approval_models",
     "audit_models",
     "auth_models",

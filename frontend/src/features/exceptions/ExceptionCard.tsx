@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertOctagon, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Hourglass, Info, Lightbulb, Lock, type LucideIcon, Mail, ReceiptText, Send, X } from 'lucide-react'
+import { AlertOctagon, AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronUp, Clock, Hourglass, Info, Lightbulb, Lock, type LucideIcon, Mail, ReceiptText, Send, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 import { Link } from 'react-router'
 
@@ -10,6 +10,8 @@ import { api } from '../../lib/api/client'
 import { ROLE_LABELS, type Role, type WorkException } from '../../lib/api/types'
 import { usePermission } from '../../lib/auth/session'
 import { formatDate, formatMoney, humanize, prettyText } from '../../lib/formatting/format'
+import { ExceptionAiSummary } from '../ai/AiPanels'
+import { usePolishedMessage } from '../ai/aiApi'
 import { Avatar, inputCls } from '../invoices/kit'
 import { relativeDay } from '../invoices/kitUtils'
 
@@ -19,6 +21,7 @@ const RESOLUTION_LABELS: Record<string, string> = {
   non_po_confirmed: 'Approve as non-PO invoice (finance)',
   duplicate_confirmed: 'Confirm duplicate (rejects this invoice)',
   resolved_externally: 'Resolved externally (then re-run matching)',
+  anomaly_reviewed: 'Reviewed: no action needed',
 }
 
 const SEVERITY: Record<string, { bar: string; tile: string; pill: string; Icon: LucideIcon; label: string }> = {
@@ -102,10 +105,11 @@ export function ExceptionCard({ exc, showEntity = false, note }: { exc: WorkExce
             <span><strong>Next step:</strong> {prettyText(exc.recommended_action)}</span>
           </p>
         )}
+        {open && <ExceptionAiSummary exc={exc} />}
         <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
           {exc.assigned_to_name ? <Avatar name={exc.assigned_to_name} size="sm" /> : null}
           <span>
-            Raised {formatDate(exc.created_at)}{age && age !== 'today' ? ` (${age})` : ''} by the matching rules{exc.due_at && open ? ` · due ${formatDate(exc.due_at)}` : ''}
+            Raised {formatDate(exc.created_at)}{age && age !== 'today' ? ` (${age})` : ''} by {exc.exception_type.startsWith('anomaly_') ? 'the spend statistics (advisory)' : 'the matching rules'}{exc.due_at && open ? ` · due ${formatDate(exc.due_at)}` : ''}
             {exc.assigned_to_name ? ` · assigned to ${exc.assigned_to_name}` : open ? ' · unassigned' : ''}
           </span>
         </p>
@@ -236,11 +240,14 @@ function SupplierMessageControl({ exc, open, onDone }: { exc: WorkException; ope
   const qc = useQueryClient()
   const [editing, setEditing] = useState(false)
   const [msg, setMsg] = useState({ recipient: '', subject: '', body: '' })
+  const [polished, setPolished] = useState<string | null>(null)
+  const { on: polishOn, polish } = usePolishedMessage(exc.id)
   const history = useQuery({ queryKey: ['exceptions', 'comms', exc.id], queryFn: () => api.get<Comm[]>(`/exceptions/${exc.id}/communications`) })
   const draft = useMutation({
     mutationFn: () => api.get<Draft>(`/exceptions/${exc.id}/supplier-message`),
     onSuccess: (d) => {
       setMsg({ recipient: d.recipient ?? '', subject: d.subject, body: d.body })
+      setPolished(null)
       setEditing(true)
     },
   })
@@ -277,7 +284,7 @@ function SupplierMessageControl({ exc, open, onDone }: { exc: WorkException; ope
         <div className="overflow-hidden rounded-xl border border-slate-200 bg-surface shadow-raised animate-slide-up">
           <div className="flex items-center justify-between gap-2 bg-ink-900 px-4 py-2.5 text-white">
             <span className="flex items-center gap-2 text-sm font-medium"><Mail className="size-4 text-accent-400" aria-hidden="true" />New message to supplier</span>
-            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/80">Template draft · no AI</span>
+            <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-white/80">{polished ?? 'Template draft · no AI'}</span>
           </div>
           <label className={row}>
             <span className="w-14 shrink-0 text-slate-500">To</span>
@@ -294,13 +301,34 @@ function SupplierMessageControl({ exc, open, onDone }: { exc: WorkException; ope
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
             <Button icon={Send} loading={send.isPending} disabled={!msg.recipient.includes('@')} onClick={() => send.mutate()}>Send to supplier</Button>
             <Button variant="ghost" icon={X} onClick={() => setEditing(false)}>Cancel</Button>
+            {polishOn && (
+              <Button
+                variant="ghost"
+                icon={Sparkles}
+                loading={polish.isPending}
+                onClick={() =>
+                  polish.mutate(undefined, {
+                    onSuccess: (r) => {
+                      if (r.data?.polished) {
+                        setMsg({ recipient: msg.recipient || (r.data.recipient ?? ''), subject: r.data.subject, body: r.data.body })
+                        setPolished('AI-improved wording · facts checked · review before sending')
+                      } else {
+                        setPolished(r.note ?? 'Template kept')
+                      }
+                    },
+                  })
+                }
+              >
+                Improve wording
+              </Button>
+            )}
             <p className="w-full text-xs text-slate-500 sm:ml-auto sm:w-auto sm:max-w-sm sm:text-right">
               Review and edit before sending. The exception is then marked “waiting on supplier” and still blocks approval until it is resolved.
             </p>
           </div>
         </div>
       )}
-      {(draft.isError || send.isError) && <div className="mt-2"><ErrorState error={draft.error ?? send.error} /></div>}
+      {(draft.isError || send.isError || polish.isError) && <div className="mt-2"><ErrorState error={draft.error ?? send.error ?? polish.error} /></div>}
     </div>
   )
 }

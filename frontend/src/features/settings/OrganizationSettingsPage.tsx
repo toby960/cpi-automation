@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Building2, CircleCheck, FileSearch, History, LockKeyhole, Receipt, RotateCcw, Save, Scale, Settings2, Truck } from 'lucide-react'
 import { type FormEvent, type ReactNode, useState } from 'react'
 
+import { AiFeaturesCard } from '../ai/AiPanels'
 import { Button, ErrorState, Loading, PageHeader, type IconType } from '../../components/ui'
 import { useConfirm } from '../../components/confirmContext'
 import { api } from '../../lib/api/client'
@@ -344,6 +345,7 @@ export function OrganizationSettingsPage() {
               {saveSettings.isError && <ErrorState error={saveSettings.error} />}
             </form>
           )}
+          <AiFeaturesCard canManage={canManage} />
         </div>
       </div>
     </section>

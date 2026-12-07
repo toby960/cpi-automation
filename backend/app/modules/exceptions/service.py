@@ -48,8 +48,11 @@ FINANCIAL_CODES = {
 OPERATIONAL_CODES = {
     "duplicate_confirmed": {"duplicate_invoice"},  # the invoice will be rejected
     "resolved_externally": None,  # any type; e.g. supplier sent a correction (then re-match)
+    # Statistical flags (AI_OPPORTUNITIES_PLAN.md §2.8) are advisory and never block, so a
+    # person may mark them reviewed without finance authority; they then stay quiet.
+    "anomaly_reviewed": {"anomaly_price", "anomaly_quantity", "anomaly_split"},
 }
-ACCEPTING_CODES = frozenset(FINANCIAL_CODES)
+ACCEPTING_CODES = frozenset(FINANCIAL_CODES) | {"anomaly_reviewed"}
 # Calendar days from creation to due_at (weekends and holidays are not skipped; A-10).
 SLA = {"critical": 1, "high": 2, "medium": 3, "low": 5, "info": 10}
 

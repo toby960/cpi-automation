@@ -151,7 +151,33 @@ def seed(db: Session, password: str = DEFAULT_DEMO_PASSWORD) -> SeedReport:
     approvals_backfill.run(db)  # carry legacy approvals; open requests where missing
     report.created += seed_accounting(db, abc)
     report.created += seed_story(db, abc)  # the complete §12.1 narrative, end to end
+    report.created += _enable_ai_assist(db, abc)
     return report
+
+
+def _enable_ai_assist(db: Session, org: Organization) -> int:
+    """Demo organization only: AI assistance on, with whatever provider is configured
+    (mock by default). New organizations keep every feature off. An administrator's own
+    choice is never overwritten on a rerun (AI_OPPORTUNITIES_PLAN.md §6)."""
+    from app.modules.ai_assist.features import FEATURES
+
+    settings = dict(org.settings_json or {})
+    if "ai" in settings:
+        return 0
+    settings["ai"] = {"features": dict.fromkeys(FEATURES, True)}
+    org.settings_json = settings
+    record_audit(
+        db,
+        action="organization.ai_features_changed",
+        entity_type="organization",
+        entity_id=org.id,
+        organization_id=org.id,
+        actor_type=ActorType.SYSTEM,
+        after=settings["ai"]["features"],
+        reason="Demo seed: AI assistance enabled for the fictional demo organization",
+    )
+    db.flush()
+    return 1
 
 
 def main() -> int:

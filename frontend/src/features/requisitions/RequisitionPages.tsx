@@ -30,6 +30,7 @@ import { Field, Select } from '../../components/forms'
 import { CONTROL_CLASS, LABEL_CLASS } from '../../components/formLogic'
 import { FilterSelect, ListToolbar, TABLE_CLASS, TBODY_CLASS, TD_CLASS, TH_CLASS, THEAD_CLASS } from '../../components/ResourceListPage'
 import { BackLink, Button, ButtonLink, Card, Empty, ErrorState, Loading, PageHeader, StatusBadge, TableScroll } from '../../components/ui'
+import { QuoteLineSuggestions, RequisitionCheck } from '../ai/AiPanels'
 import { useConfirm } from '../../components/confirmContext'
 import { useToast } from '../../components/toastContext'
 import { ApiError, api } from '../../lib/api/client'
@@ -731,6 +732,7 @@ export function RequisitionDetailPage() {
                 <p className="text-xs text-slate-500 sm:col-span-2">These checks are rule-based (no AI).</p>
               </div>
             )}
+            {['draft', 'needs_information'].includes(s) && canEdit && <RequisitionCheck reqId={r.id} />}
             {r.justification && (
               <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
                 <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">Justification</p>
@@ -1277,6 +1279,7 @@ function Comparison({ req, canSelect, onDone, convert, converting }: { req: Requ
     },
   })
   const quotes = new Map(req.quotations.map((q) => [q.id, q]))
+  const qc = useQueryClient()
   const cheapest = c.evaluations.reduce<QuoteEvaluation | null>((best, e) => (best === null || Number(e.comparable_total) < Number(best.comparable_total) ? e : best), null)
 
   async function choose(e: QuoteEvaluation, recommended: boolean) {
@@ -1401,6 +1404,7 @@ function Comparison({ req, canSelect, onDone, convert, converting }: { req: Requ
                   ))}
                 </ul>
               )}
+              {quote && <QuoteLineSuggestions quotation={quote} onChanged={() => qc.invalidateQueries({ queryKey: ['requisitions', 'detail', req.id] })} />}
               <div className="mt-auto pt-4">
                 {canSelect && e.eligible && !selected && (
                   <Button variant={recommended ? 'primary' : 'secondary'} className="w-full" disabled={select.isPending} onClick={() => void choose(e, recommended)}>

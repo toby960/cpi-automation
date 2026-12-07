@@ -621,6 +621,61 @@ class Performance:
     ai_prompt_tokens: int
     ai_completion_tokens: int
     extraction_review_rate: calc.Rate
+    ai_by_feature: list[dict[str, Any]] = field(default_factory=list)
+
+
+def ai_feature_usage(db: Session, org: uuid.UUID, since: datetime) -> list[dict[str, Any]]:
+    """Suggestions by feature (AI_OPPORTUNITIES_PLAN.md §3.6): how many were made, by which
+    tier (rules / alias / AI), how many people accepted, and the tokens used."""
+    from app.modules.ai_assist.features import FEATURES, FREE_PROVIDERS
+    from app.modules.ai_assist.models import AISuggestion
+
+    rows = db.execute(
+        select(
+            AISuggestion.feature,
+            AISuggestion.source,
+            AISuggestion.status,
+            AISuggestion.provider,
+            func.count(AISuggestion.id),
+            func.coalesce(func.sum(AISuggestion.prompt_tokens), 0),
+            func.coalesce(func.sum(AISuggestion.completion_tokens), 0),
+        )
+        .where(AISuggestion.organization_id == org, AISuggestion.created_at >= since)
+        .group_by(
+            AISuggestion.feature, AISuggestion.source, AISuggestion.status, AISuggestion.provider
+        )
+    ).all()
+    out: dict[str, dict[str, Any]] = {}
+    for feature, source, status, provider, n, prompt, completion in rows:
+        f = out.setdefault(
+            feature,
+            {
+                "feature": feature,
+                "label": FEATURES.get(feature, feature),
+                "suggestions": 0,
+                "by_source": {"rules": 0, "alias": 0, "ai": 0},
+                "accepted": 0,
+                "rejected": 0,
+                "expired": 0,
+                "paid_calls": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+            },
+        )
+        f["suggestions"] += n
+        f["by_source"][source.value] = f["by_source"].get(source.value, 0) + n
+        if status.value in ("accepted", "rejected", "expired"):
+            f[status.value] += n
+        if source.value == "ai" and provider not in FREE_PROVIDERS:
+            f["paid_calls"] += n
+        f["prompt_tokens"] += int(prompt)
+        f["completion_tokens"] += int(completion)
+    for f in out.values():
+        decided = f["accepted"] + f["rejected"]
+        # Same small-sample rule as every other rate: None until MIN_SAMPLE decisions.
+        rate = calc.Rate(f["accepted"], decided).percent
+        f["acceptance_percent"] = str(rate) if rate is not None else None
+    return sorted(out.values(), key=lambda f: f["feature"])
 
 
 def processing_performance(db: Session, ctx: OrgContext, days: int = 90) -> Performance:
@@ -802,6 +857,7 @@ def processing_performance(db: Session, ctx: OrgContext, days: int = 90) -> Perf
         ).all()
     )
     machine = [e for e in extractions if e[0] != "human_review"]
+    ai_features = ai_feature_usage(db, org, since)
 
     return Performance(
         window_days=days,
@@ -823,10 +879,14 @@ def processing_performance(db: Session, ctx: OrgContext, days: int = 90) -> Perf
         throughput=[weeks[k] for k in sorted(weeks)],
         documents_by_status=dict(docs_by_status),
         extractions_by_provider={e[0]: e[1] for e in extractions},
-        ai_calls=sum(e[1] for e in extractions if e[0] == "openai"),
-        ai_prompt_tokens=sum(int(e[2]) for e in extractions),
-        ai_completion_tokens=sum(int(e[3]) for e in extractions),
+        ai_calls=sum(e[1] for e in extractions if e[0] == "openai")
+        + sum(f["paid_calls"] for f in ai_features),
+        ai_prompt_tokens=sum(int(e[2]) for e in extractions)
+        + sum(f["prompt_tokens"] for f in ai_features),
+        ai_completion_tokens=sum(int(e[3]) for e in extractions)
+        + sum(f["completion_tokens"] for f in ai_features),
         extraction_review_rate=calc.Rate(sum(e[4] for e in machine), sum(e[1] for e in machine)),
+        ai_by_feature=ai_features,
     )
 
 

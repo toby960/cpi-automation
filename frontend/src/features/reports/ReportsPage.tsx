@@ -33,6 +33,7 @@ import { api } from '../../lib/api/client'
 import type { AgingReport, FulfillmentRow, PerformanceReport, SpendReport, VendorPerformanceRow } from '../../lib/api/types'
 import { useMe } from '../../lib/auth/session'
 import { formatDate, formatMoney, humanize, qty } from '../../lib/formatting/format'
+import { AskData } from '../ai/AiPanels'
 import { ColumnChart } from './charts'
 import { sumMoney } from './chartUtils'
 import { AGING_LABELS, countsText } from './reportFormat'
@@ -63,6 +64,7 @@ export function ReportsPage() {
         icon={BarChart3}
         subtitle={<>Every figure is a live query of this organization’s records{me?.active_organization?.is_demo ? ' (fictional demo data)' : ''}.{scoped ? ' You see the projects assigned to you.' : ''}</>}
       />
+      <AskData />
       <div
         role="tablist"
         aria-label="Reports"
@@ -434,6 +436,23 @@ function PerformanceTab() {
                 </p>
               </Card>
             </div>
+            {p.ai_by_feature.length > 0 && (
+              <Card title="AI assistance by feature" icon={Bot} description="Suggestions by tier (rules first, then learned wording, then AI) and what people did with them. Acceptance shows once enough were decided.">
+                <Table head={['Feature', 'Suggestions', 'Rules', 'Learned', 'AI', 'Accepted', 'Rejected', 'Acceptance', 'Paid calls', 'Tokens in / out']} numeric={[1, 2, 3, 4, 5, 6, 7, 8, 9]} caption="AI assistance by feature">
+                  {p.ai_by_feature.map((f) => (
+                    <tr key={f.feature} className="border-t border-slate-100" data-testid="ai-feature-row">
+                      <td className="px-4 py-2.5 text-slate-900">{f.label}</td>
+                      {[f.suggestions, f.by_source.rules, f.by_source.alias, f.by_source.ai, f.accepted, f.rejected].map((n, i) => (
+                        <td key={i} className="px-4 py-2.5 text-right tabular-nums">{n}</td>
+                      ))}
+                      <td className="px-4 py-2.5 text-right tabular-nums">{f.acceptance_percent ? `${f.acceptance_percent}%` : '—'}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{f.paid_calls}</td>
+                      <td className="px-4 py-2.5 text-right tabular-nums">{f.prompt_tokens.toLocaleString()} / {f.completion_tokens.toLocaleString()}</td>
+                    </tr>
+                  ))}
+                </Table>
+              </Card>
+            )}
             <Card title="Exceptions by type" icon={TriangleAlert}>
               {p.exceptions_by_type.length === 0 ? <Empty art="clipboard" title="No exceptions in this period">Clean invoices flowed straight through.</Empty> : (
                 <Table head={['Type', 'Raised', 'Still open', 'Median time to resolve']} numeric={[1, 2, 3]} caption="Exceptions by type">

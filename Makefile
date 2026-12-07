@@ -2,7 +2,7 @@
 BACKEND := backend
 UV := cd $(BACKEND) && uv run --project .
 
-.PHONY: help db-up db-down install migrate migration seed remind api worker web test test-unit lint format typecheck fe-check e2e check backup restore-check load-test
+.PHONY: help db-up db-down install migrate migration seed remind api worker web test test-unit lint format typecheck fe-check e2e check backup restore-check load-test ai-eval
 
 help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -61,6 +61,9 @@ fe-check: ## Frontend typecheck, lint, unit tests, build
 e2e: ## Browser tests on a fresh construction_ops_e2e database (never the dev database)
 	$(UV) python -m app.seed.e2e_reset
 	cd frontend && pnpm e2e
+
+ai-eval: ## Side-by-side: today's matching rules vs new rules tier vs rules + AI (no DB)
+	$(UV) python -m app.ai.evaluation.side_by_side
 
 check: lint typecheck test fe-check ## Everything CI runs
 

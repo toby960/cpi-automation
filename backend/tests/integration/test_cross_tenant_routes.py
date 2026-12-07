@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.core.permissions import Role
 from app.main import create_app
+from app.modules.ai_assist.models import AISuggestion, SuggestionSource
 from app.modules.approvals.models import (
     ApprovalEntity,
     ApprovalPolicy,
@@ -166,6 +167,15 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
     },
     ("POST", "/requisitions/{req_id}/select-quotation"): {"quotation_id": "{quotation_id}"},
     ("POST", "/requisitions/{req_id}/convert"): {"version": 1},
+    # AI assistance (AI_OPPORTUNITIES_PLAN.md): record access is checked before the switch.
+    ("POST", "/ai/invoices/{invoice_id}/line-suggestions"): None,
+    ("POST", "/ai/invoices/{invoice_id}/candidates"): None,
+    ("POST", "/ai/quotations/{quotation_id}/line-suggestions"): None,
+    ("POST", "/ai/suggestions/{suggestion_id}/accept"): {},
+    ("POST", "/ai/suggestions/{suggestion_id}/dismiss"): {},
+    ("POST", "/ai/exceptions/{exception_id}/summary"): None,
+    ("POST", "/ai/exceptions/{exception_id}/polished-message"): None,
+    ("POST", "/ai/requisitions/{req_id}/clarity-check"): None,
 }
 
 
@@ -413,7 +423,19 @@ def _foreign_sourcing(
     )
     db.add(line)
     db.flush()
+    suggestion = AISuggestion(
+        organization_id=org_id,
+        feature="line_matching",
+        entity_type="quotation",
+        entity_id=quote.id,
+        target_key=str(line.id),
+        source=SuggestionSource.RULES,
+        output_json={"line_description": "Secret project"},
+    )
+    db.add(suggestion)
+    db.flush()
     return {
+        "suggestion_id": str(suggestion.id),
         "req_id": str(req.id),
         "rfq_id": str(rfq.id),
         "quotation_id": str(quote.id),

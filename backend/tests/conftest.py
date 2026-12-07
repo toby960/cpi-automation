@@ -42,6 +42,7 @@ from app.ai.providers.factory import get_llm_provider  # noqa: E402
 from app.core.config import get_settings  # noqa: E402
 from app.core.database import get_db  # noqa: E402
 from app.main import create_app  # noqa: E402
+from app.modules.ai_assist.router import ai_limiter  # noqa: E402
 from app.modules.auth.rate_limit import login_throttle  # noqa: E402
 from app.modules.documents.router import upload_limiter  # noqa: E402
 from app.storage.provider import get_storage  # noqa: E402
@@ -67,6 +68,7 @@ def client() -> Iterator[TestClient]:
 def _reset_global_state() -> Iterator[None]:
     login_throttle.reset()
     upload_limiter.reset()
+    ai_limiter.reset()
     yield
     get_settings.cache_clear()
     get_storage.cache_clear()

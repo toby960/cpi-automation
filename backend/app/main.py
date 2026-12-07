@@ -11,6 +11,7 @@ from app.core.errors import register_error_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware, RequestGuardMiddleware
 from app.modules.accounting.router import router as accounting_router
+from app.modules.ai_assist.router import router as ai_assist_router
 from app.modules.approvals.router import router as approvals_router
 from app.modules.audit.router import router as audit_router
 from app.modules.auth.router import router as auth_router
@@ -67,6 +68,7 @@ def create_app() -> FastAPI:
         notifications_router,
         requisitions_router,
         accounting_router,
+        ai_assist_router,
         audit_router,
     ):
         api.include_router(router)

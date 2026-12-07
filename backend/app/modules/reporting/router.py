@@ -435,6 +435,7 @@ class PerformanceOut(ResponseModel):
     ai_prompt_tokens: int
     ai_completion_tokens: int
     extraction_review_rate: RateOut
+    ai_by_feature: list[dict[str, Any]]
     note: str
 
 
@@ -467,6 +468,7 @@ def _perf(db: Session, ctx: OrgContext, days: int) -> PerformanceOut:
         ai_prompt_tokens=p.ai_prompt_tokens,
         ai_completion_tokens=p.ai_completion_tokens,
         extraction_review_rate=rate_out(p.extraction_review_rate),
+        ai_by_feature=p.ai_by_feature,
         note=PERF_NOTE,
     )
 

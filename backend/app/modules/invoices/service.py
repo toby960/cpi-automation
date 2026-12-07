@@ -675,7 +675,22 @@ def _evaluate(db: Session, inv: Invoice, *, lock: bool) -> _Evaluation:
     result = engine.evaluate(
         facts, _po_facts(db, inv, po) if po else None, policy, _duplicates(db, inv)
     )
+    # Optional statistical flags (AI_OPPORTUNITIES_PLAN.md §2.8): never blocking.
+    from app.modules.ai_assist import anomalies, features  # local: avoid an import cycle
+
+    if features.enabled(org, "anomaly_flags"):
+        result.findings.extend(anomalies.findings(db, inv, lines, anomaly_thresholds(org)))
     return _Evaluation(result, policy, po, lines)
+
+
+def anomaly_thresholds(org: Organization) -> tuple[Decimal, ...]:
+    from app.modules.ai_assist.anomalies import DEFAULT_THRESHOLDS
+
+    raw = ((org.settings_json or {}).get("ai") or {}).get("approval_thresholds")
+    try:
+        return tuple(Decimal(str(v)) for v in raw) if raw else DEFAULT_THRESHOLDS
+    except (ArithmeticError, TypeError, ValueError):
+        return DEFAULT_THRESHOLDS
 
 
 def unresolved_findings(db: Session, inv: Invoice) -> list[engine.Finding]:
@@ -720,7 +735,7 @@ def match(db: Session, ctx: OrgContext | None, inv: Invoice) -> InvoiceMatch:
         MatchStatus.EXCEPTION
         if blocking_open
         else MatchStatus.MANUALLY_APPROVED
-        if accepted
+        if any(f.blocking for f in accepted)  # a reviewed advisory flag is not an override
         else MatchStatus.MATCHED
     )
     record = InvoiceMatch(
