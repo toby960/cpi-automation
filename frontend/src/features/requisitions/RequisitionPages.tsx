@@ -13,6 +13,7 @@ import {
   Mail,
   MessageSquareText,
   Package,
+  Pencil,
   Plus,
   Scale,
   Send,
@@ -33,7 +34,7 @@ import { useConfirm } from '../../components/confirmContext'
 import { useToast } from '../../components/toastContext'
 import { ApiError, api } from '../../lib/api/client'
 import type { CostCode, DocumentSummary, Material, Page, Project, QuoteEvaluation, RequisitionDetail, RequisitionSummary, Vendor } from '../../lib/api/types'
-import { usePermission } from '../../lib/auth/session'
+import { useMe, usePermission } from '../../lib/auth/session'
 import { isDecimal } from '../../lib/formatting/decimal'
 import { formatDate, formatMoney, humanize, qty } from '../../lib/formatting/format'
 import { ApprovalPanel } from '../approvals/ApprovalPanel'
@@ -134,9 +135,193 @@ interface LineDraft {
   estimated_unit_price: string
   cost_code_id: string
   spec: string
+  /** Edit only: the stored specifications and line notes, sent back unchanged so an edit
+   * does not flatten structured specs (grade, length…) or drop notes this form doesn't show. */
+  original_specifications?: Record<string, string>
+  notes?: string | null
 }
 
 const EMPTY: LineDraft = { material_id: '', description: '', quantity: '', unit_of_measure: '', estimated_unit_price: '', cost_code_id: '', spec: '' }
+
+const specText = (s: Record<string, string>) => Object.values(s).join('; ')
+
+function lineDraftFrom(l: RequisitionDetail['lines'][number]): LineDraft {
+  return {
+    material_id: l.material_id ?? '',
+    description: l.description,
+    quantity: l.quantity,
+    unit_of_measure: l.unit_of_measure,
+    estimated_unit_price: l.estimated_unit_price ?? '',
+    cost_code_id: l.cost_code_id ?? '',
+    spec: specText(l.specifications),
+    original_specifications: l.specifications,
+    notes: l.notes,
+  }
+}
+
+function lineInput(l: LineDraft) {
+  const spec = l.spec.trim()
+  const keepSpecs = l.original_specifications && spec === specText(l.original_specifications).trim()
+  return {
+    description: l.description.trim(),
+    quantity: l.quantity.trim(),
+    unit_of_measure: l.unit_of_measure.trim(),
+    material_id: l.material_id || null,
+    estimated_unit_price: l.estimated_unit_price.trim() || null,
+    cost_code_id: l.cost_code_id || null,
+    specifications: keepSpecs ? l.original_specifications : spec ? { details: spec } : null,
+    notes: l.notes ?? null,
+  }
+}
+
+function validateLines(lines: LineDraft[], e: Record<string, string>) {
+  lines.forEach((l, i) => {
+    if (!l.description.trim()) e[`${i}.description`] = 'Describe the item'
+    if (!isDecimal(l.quantity, 4) || Number(l.quantity) <= 0) e[`${i}.quantity`] = 'Enter a positive number'
+    if (!l.unit_of_measure.trim()) e[`${i}.unit_of_measure`] = 'Unit is required (e.g. ea, m, t)'
+    if (l.estimated_unit_price.trim() && !isDecimal(l.estimated_unit_price, 4)) e[`${i}.estimated_unit_price`] = 'Enter a number'
+  })
+}
+
+// Per-field validation (UI-13): message under the field, aria-invalid, focus the first problem.
+function fieldProps(errors: Record<string, string>, key: string, id: string) {
+  return {
+    id,
+    'aria-invalid': errors[key] ? true : undefined,
+    'aria-describedby': errors[key] ? `${id}-error` : undefined,
+  }
+}
+
+function focusFirstProblem() {
+  requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-req-form] [aria-invalid="true"]')?.focus())
+}
+
+/** Item list shared by the new-request form and the edit form on the detail page. */
+function LineItemsEditor({
+  lines,
+  setLines,
+  errors,
+  clearError,
+}: {
+  lines: LineDraft[]
+  setLines: (update: (x: LineDraft[]) => LineDraft[]) => void
+  errors: Record<string, string>
+  clearError: (key: string) => void
+}) {
+  const materials = useQuery({ queryKey: ['materials', 'options'], queryFn: () => api.get<Page<Material>>('/materials?active=true&limit=200') })
+  const codes = useQuery({ queryKey: ['cost-codes', 'active-options'], queryFn: () => api.get<Page<CostCode>>('/cost-codes?active=true&limit=200') })
+  const set = (i: number, p: Partial<LineDraft>) => {
+    setLines((x) => x.map((l, j) => (j === i ? { ...l, ...p } : l)))
+    for (const k of Object.keys(p)) clearError(`${i}.${k}`)
+  }
+  const fp = (key: string, id: string) => fieldProps(errors, key, id)
+  return (
+    <>
+      <ol className="space-y-4">
+        {lines.map((l, i) => (
+          <li key={i} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 animate-slide-up">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                <Package className="size-4 text-slate-500" aria-hidden="true" /> Item {i + 1}
+              </p>
+              {lines.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setLines((x) => x.filter((_, j) => j !== i))}
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 md:min-h-9"
+                >
+                  <Trash2 className="size-4" aria-hidden="true" />
+                  Remove item
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Catalogue material (optional)" htmlFor={`req-${i}-material`} className="col-span-2">
+                <Select
+                  id={`req-${i}-material`}
+                  value={l.material_id}
+                  onChange={(e) => {
+                    const m = materials.data?.items.find((x) => x.id === e.target.value)
+                    set(i, m ? { material_id: m.id, description: m.name, unit_of_measure: m.default_unit } : { material_id: '' })
+                  }}
+                >
+                  <option value="">—</option>
+                  {materials.data?.items.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.sku_or_code} · {m.name}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Description" htmlFor={`req-${i}-description`} required error={errors[`${i}.description`]} className="col-span-2">
+                <input
+                  {...fp(`${i}.description`, `req-${i}-description`)}
+                  aria-required="true"
+                  aria-label={`Item ${i + 1} description`}
+                  className={CONTROL_CLASS}
+                  value={l.description}
+                  onChange={(e) => set(i, { description: e.target.value })}
+                />
+              </Field>
+              <Field label="Quantity" htmlFor={`req-${i}-quantity`} required error={errors[`${i}.quantity`]}>
+                <input
+                  {...fp(`${i}.quantity`, `req-${i}-quantity`)}
+                  aria-required="true"
+                  aria-label={`Item ${i + 1} quantity`}
+                  inputMode="decimal"
+                  className={`${CONTROL_CLASS} tabular-nums`}
+                  value={l.quantity}
+                  onChange={(e) => set(i, { quantity: e.target.value })}
+                />
+              </Field>
+              <Field label="Unit" htmlFor={`req-${i}-unit`} required error={errors[`${i}.unit_of_measure`]}>
+                <input
+                  {...fp(`${i}.unit_of_measure`, `req-${i}-unit`)}
+                  aria-required="true"
+                  aria-label={`Item ${i + 1} unit`}
+                  className={CONTROL_CLASS}
+                  placeholder="ea, m, t"
+                  value={l.unit_of_measure}
+                  onChange={(e) => set(i, { unit_of_measure: e.target.value })}
+                />
+              </Field>
+              <Field label="Est. unit price" htmlFor={`req-${i}-price`} error={errors[`${i}.estimated_unit_price`]}>
+                <input
+                  {...fp(`${i}.estimated_unit_price`, `req-${i}-price`)}
+                  inputMode="decimal"
+                  className={`${CONTROL_CLASS} tabular-nums`}
+                  placeholder="Optional"
+                  value={l.estimated_unit_price}
+                  onChange={(e) => set(i, { estimated_unit_price: e.target.value })}
+                />
+              </Field>
+              <Field label="Cost code" htmlFor={`req-${i}-code`}>
+                <Select id={`req-${i}-code`} value={l.cost_code_id} onChange={(e) => set(i, { cost_code_id: e.target.value })}>
+                  <option value="">—</option>
+                  {codes.data?.items.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.code}
+                    </option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Specifications (grade, size, length)" htmlFor={`req-${i}-spec`} className="col-span-2">
+                <input id={`req-${i}-spec`} className={CONTROL_CLASS} value={l.spec} onChange={(e) => set(i, { spec: e.target.value })} />
+              </Field>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <button
+        type="button"
+        onClick={() => setLines((x) => [...x, { ...EMPTY }])}
+        className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 text-sm font-medium text-slate-700 transition-colors hover:border-brand-400 hover:bg-brand-50/50 hover:text-brand-700 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300"
+      >
+        <Plus className="size-4" aria-hidden="true" /> Add item
+      </button>
+    </>
+  )
+}
 
 function StepNumber({ n }: { n: number }) {
   return (
@@ -157,8 +342,6 @@ export function NewRequisitionPage() {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const toast = useToast()
   const projects = useQuery({ queryKey: ['projects', 'options'], queryFn: () => api.get<Page<Project>>('/projects?status=active&limit=200') })
-  const materials = useQuery({ queryKey: ['materials', 'options'], queryFn: () => api.get<Page<Material>>('/materials?active=true&limit=200') })
-  const codes = useQuery({ queryKey: ['cost-codes', 'active-options'], queryFn: () => api.get<Page<CostCode>>('/cost-codes?active=true&limit=200') })
   const create = useMutation({
     mutationFn: () =>
       api.post<RequisitionDetail>('/requisitions', {
@@ -166,15 +349,7 @@ export function NewRequisitionPage() {
         needed_by_date: neededBy || null,
         delivery_location: location.trim() || null,
         justification: justification.trim() || null,
-        lines: lines.map((l) => ({
-          description: l.description.trim(),
-          quantity: l.quantity.trim(),
-          unit_of_measure: l.unit_of_measure.trim(),
-          material_id: l.material_id || null,
-          estimated_unit_price: l.estimated_unit_price.trim() || null,
-          cost_code_id: l.cost_code_id || null,
-          specifications: l.spec.trim() ? { details: l.spec.trim() } : null,
-        })),
+        lines: lines.map(lineInput),
       }),
     onSuccess: (r) => {
       toast(`Request ${r.requisition_number} saved as a draft.`)
@@ -188,32 +363,16 @@ export function NewRequisitionPage() {
       delete next[key]
       return next
     })
-  const set = (i: number, p: Partial<LineDraft>) => {
-    setLines((x) => x.map((l, j) => (j === i ? { ...l, ...p } : l)))
-    for (const k of Object.keys(p)) clear(`${i}.${k}`)
-  }
-  // Per-field validation (UI-13): message under the field, aria-invalid, focus the first problem.
-  const fieldProps = (key: string, id: string) => ({
-    id,
-    'aria-invalid': errors[key] ? true : undefined,
-    'aria-describedby': errors[key] ? `${id}-error` : undefined,
-  })
-
   function save() {
     const e: Record<string, string> = {}
     if (!projectId) e.project = 'Choose a project'
-    lines.forEach((l, i) => {
-      if (!l.description.trim()) e[`${i}.description`] = 'Describe the item'
-      if (!isDecimal(l.quantity, 4) || Number(l.quantity) <= 0) e[`${i}.quantity`] = 'Enter a positive number'
-      if (!l.unit_of_measure.trim()) e[`${i}.unit_of_measure`] = 'Unit is required (e.g. ea, m, t)'
-      if (l.estimated_unit_price.trim() && !isDecimal(l.estimated_unit_price, 4)) e[`${i}.estimated_unit_price`] = 'Enter a number'
-    })
+    validateLines(lines, e)
     setErrors(e)
     if (Object.keys(e).length === 0) {
       create.mutate()
       return
     }
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-req-form] [aria-invalid="true"]')?.focus())
+    focusFirstProblem()
   }
 
   const card = 'rounded-xl border border-slate-200 bg-surface p-4 shadow-card sm:p-5'
@@ -237,7 +396,7 @@ export function NewRequisitionPage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Project" htmlFor="req-project" required error={errors.project} className="sm:col-span-2">
               <Select
-                {...fieldProps('project', 'req-project')}
+                {...fieldProps(errors, 'project', 'req-project')}
                 aria-required="true"
                 value={projectId}
                 onChange={(e) => {
@@ -275,108 +434,7 @@ export function NewRequisitionPage() {
               <p className="text-xs text-slate-500">Pick a catalogue material to fill the description and unit, or type your own.</p>
             </div>
           </div>
-          <ol className="space-y-4">
-            {lines.map((l, i) => (
-              <li key={i} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 animate-slide-up">
-                <div className="mb-3 flex items-center justify-between gap-2">
-                  <p className="flex items-center gap-2 text-sm font-semibold text-slate-900">
-                    <Package className="size-4 text-slate-500" aria-hidden="true" /> Item {i + 1}
-                  </p>
-                  {lines.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setLines((x) => x.filter((_, j) => j !== i))}
-                      className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-red-50 hover:text-red-700 md:min-h-9"
-                    >
-                      <Trash2 className="size-4" aria-hidden="true" />
-                      Remove item
-                    </button>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <Field label="Catalogue material (optional)" htmlFor={`req-${i}-material`} className="col-span-2">
-                    <Select
-                      id={`req-${i}-material`}
-                      value={l.material_id}
-                      onChange={(e) => {
-                        const m = materials.data?.items.find((x) => x.id === e.target.value)
-                        set(i, m ? { material_id: m.id, description: m.name, unit_of_measure: m.default_unit } : { material_id: '' })
-                      }}
-                    >
-                      <option value="">—</option>
-                      {materials.data?.items.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.sku_or_code} · {m.name}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <Field label="Description" htmlFor={`req-${i}-description`} required error={errors[`${i}.description`]} className="col-span-2">
-                    <input
-                      {...fieldProps(`${i}.description`, `req-${i}-description`)}
-                      aria-required="true"
-                      aria-label={`Item ${i + 1} description`}
-                      className={CONTROL_CLASS}
-                      value={l.description}
-                      onChange={(e) => set(i, { description: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Quantity" htmlFor={`req-${i}-quantity`} required error={errors[`${i}.quantity`]}>
-                    <input
-                      {...fieldProps(`${i}.quantity`, `req-${i}-quantity`)}
-                      aria-required="true"
-                      aria-label={`Item ${i + 1} quantity`}
-                      inputMode="decimal"
-                      className={`${CONTROL_CLASS} tabular-nums`}
-                      value={l.quantity}
-                      onChange={(e) => set(i, { quantity: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Unit" htmlFor={`req-${i}-unit`} required error={errors[`${i}.unit_of_measure`]}>
-                    <input
-                      {...fieldProps(`${i}.unit_of_measure`, `req-${i}-unit`)}
-                      aria-required="true"
-                      aria-label={`Item ${i + 1} unit`}
-                      className={CONTROL_CLASS}
-                      placeholder="ea, m, t"
-                      value={l.unit_of_measure}
-                      onChange={(e) => set(i, { unit_of_measure: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Est. unit price" htmlFor={`req-${i}-price`} error={errors[`${i}.estimated_unit_price`]}>
-                    <input
-                      {...fieldProps(`${i}.estimated_unit_price`, `req-${i}-price`)}
-                      inputMode="decimal"
-                      className={`${CONTROL_CLASS} tabular-nums`}
-                      placeholder="Optional"
-                      value={l.estimated_unit_price}
-                      onChange={(e) => set(i, { estimated_unit_price: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Cost code" htmlFor={`req-${i}-code`}>
-                    <Select id={`req-${i}-code`} value={l.cost_code_id} onChange={(e) => set(i, { cost_code_id: e.target.value })}>
-                      <option value="">—</option>
-                      {codes.data?.items.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.code}
-                        </option>
-                      ))}
-                    </Select>
-                  </Field>
-                  <Field label="Specifications (grade, size, length)" htmlFor={`req-${i}-spec`} className="col-span-2">
-                    <input id={`req-${i}-spec`} className={CONTROL_CLASS} value={l.spec} onChange={(e) => set(i, { spec: e.target.value })} />
-                  </Field>
-                </div>
-              </li>
-            ))}
-          </ol>
-          <button
-            type="button"
-            onClick={() => setLines((x) => [...x, { ...EMPTY }])}
-            className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-300 text-sm font-medium text-slate-700 transition-colors hover:border-brand-400 hover:bg-brand-50/50 hover:text-brand-700 dark:hover:border-brand-600 dark:hover:bg-brand-950/40 dark:hover:text-brand-300"
-          >
-            <Plus className="size-4" aria-hidden="true" /> Add item
-          </button>
+          <LineItemsEditor lines={lines} setLines={setLines} errors={errors} clearError={clear} />
         </section>
 
         {problems > 0 && (
@@ -441,7 +499,9 @@ export function RequisitionDetailPage() {
   const q = useQuery({ queryKey: key, queryFn: () => api.get<RequisitionDetail>(`/requisitions/${id}`) })
   const confirm = useConfirm()
   const toast = useToast()
+  const me = useMe().data
   const [message, setMessage] = useState('')
+  const [editing, setEditing] = useState(false)
   const onDone = (r: RequisitionDetail) => {
     qc.setQueryData(key, r)
     setMessage('')
@@ -479,6 +539,8 @@ export function RequisitionDetailPage() {
   const canSubmit = canCreate && ['draft', 'needs_information'].includes(s)
   const canAsk = canReview && ['submitted', 'pending_approval'].includes(s)
   const canCancel = open && (canCreate || canReview)
+  // Mirrors the server: requisitions:create, an editable status, and the requester or procurement.
+  const canEdit = canCreate && ['draft', 'needs_information'].includes(s) && (me?.user.id === r.requested_by_user_id || canReview)
 
   return (
     <div className="space-y-6">
@@ -583,11 +645,36 @@ export function RequisitionDetailPage() {
               )}
             </Card>
           )}
+          {r.questions.length > 0 && <QuestionHistory questions={r.questions} />}
           {r.approval_request_id && <ApprovalPanel key={`${r.approval_request_id}-${r.version}`} requestId={r.approval_request_id} onChanged={() => void qc.invalidateQueries({ queryKey: key })} />}
         </div>
 
         <div className="min-w-0 space-y-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
-          <Card title="Requested items" icon={Package}>
+          {editing && canEdit ? (
+            <EditRequisition
+              key={r.version}
+              req={r}
+              onCancel={() => {
+                setEditing(false)
+                void q.refetch()
+              }}
+              onSaved={(updated) => {
+                setEditing(false)
+                void onDone(updated)
+              }}
+            />
+          ) : (
+          <Card
+            title="Requested items"
+            icon={Package}
+            actions={
+              canEdit ? (
+                <Button variant="secondary" size="sm" icon={Pencil} onClick={() => setEditing(true)}>
+                  Edit request
+                </Button>
+              ) : null
+            }
+          >
             <div className="-mx-5 border-y border-slate-200">
               <TableScroll label="Requested items">
                 <table className={TABLE_CLASS}>
@@ -628,6 +715,7 @@ export function RequisitionDetailPage() {
                         <li key={x}>{x}</li>
                       ))}
                     </ul>
+                    {canEdit && <p className="mt-2 text-xs">Use <strong>Edit request</strong> to fill these in.</p>}
                   </div>
                 )}
                 {r.completeness.suggestions.length > 0 && (
@@ -649,7 +737,14 @@ export function RequisitionDetailPage() {
                 <p className="mt-1 text-slate-800">{r.justification}</p>
               </div>
             )}
+            {r.notes && (
+              <div className="mt-4 rounded-lg bg-slate-50 p-3 text-sm">
+                <p className="text-xs font-medium tracking-wide text-slate-500 uppercase">Notes</p>
+                <p className="mt-1 whitespace-pre-line text-slate-800">{r.notes}</p>
+              </div>
+            )}
           </Card>
+          )}
           {sourceable && <QuoteEntry req={r} onDone={onDone} />}
         </div>
 
@@ -685,6 +780,148 @@ export function RequisitionDetailPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Edit a draft / needs-information request (PATCH /requisitions/{id}). Line items are
+ * editable only for roles that see prices: the server replaces all lines on save, and a role
+ * that never receives estimated prices would otherwise erase them (SEC-06, TRIAGE F2→F5). */
+function EditRequisition({ req, onSaved, onCancel }: { req: RequisitionDetail; onSaved: (r: RequisitionDetail) => void; onCancel: () => void }) {
+  const toast = useToast()
+  const canEditLines = req.estimated_total !== null
+  const [neededBy, setNeededBy] = useState(req.needed_by_date ?? '')
+  const [location, setLocation] = useState(req.delivery_location ?? '')
+  const [justification, setJustification] = useState(req.justification ?? '')
+  const [notes, setNotes] = useState(req.notes ?? '')
+  const [initialLines] = useState(() => req.lines.map(lineDraftFrom))
+  const [lines, setLines] = useState<LineDraft[]>(initialLines)
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const clear = (key: string) =>
+    setErrors((x) => {
+      if (!(key in x)) return x
+      const next = { ...x }
+      delete next[key]
+      return next
+    })
+  const save = useMutation({
+    mutationFn: () => {
+      const linesChanged = JSON.stringify(lines.map(lineInput)) !== JSON.stringify(initialLines.map(lineInput))
+      return api.patch<RequisitionDetail>(`/requisitions/${req.id}`, {
+        version: req.version,
+        needed_by_date: neededBy || null,
+        delivery_location: location.trim() || null,
+        justification: justification.trim() || null,
+        notes: notes.trim() || null,
+        ...(canEditLines && linesChanged ? { lines: lines.map(lineInput) } : {}),
+      })
+    },
+    onSuccess: (r) => {
+      toast(`${r.requisition_number} updated.`)
+      onSaved(r)
+    },
+  })
+  const conflict = save.error instanceof ApiError && save.error.code === 'conflict'
+
+  function submit() {
+    const e: Record<string, string> = {}
+    if (canEditLines) validateLines(lines, e)
+    setErrors(e)
+    if (Object.keys(e).length === 0) save.mutate()
+    else focusFirstProblem()
+  }
+
+  return (
+    <Card title="Edit request" icon={Pencil} description="Changes are saved to the draft and recorded in the audit history. Submit when the checklist is clear.">
+      <div className="space-y-5" data-req-form>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Needed by" htmlFor="edit-needed-by">
+            <input id="edit-needed-by" type="date" className={CONTROL_CLASS} value={neededBy} onChange={(e) => setNeededBy(e.target.value)} />
+          </Field>
+          <Field label="Deliver to (gate, floor, laydown area)" htmlFor="edit-location">
+            <input id="edit-location" className={CONTROL_CLASS} value={location} placeholder="e.g. Gate 2 laydown yard" onChange={(e) => setLocation(e.target.value)} />
+          </Field>
+          <Field label="Why is it needed?" htmlFor="edit-justification" className="sm:col-span-2">
+            <textarea id="edit-justification" rows={2} className={`${CONTROL_CLASS} resize-y`} value={justification} onChange={(e) => setJustification(e.target.value)} />
+          </Field>
+          <Field label="Notes" htmlFor="edit-notes" className="sm:col-span-2">
+            <textarea id="edit-notes" rows={2} className={`${CONTROL_CLASS} resize-y`} value={notes} onChange={(e) => setNotes(e.target.value)} />
+          </Field>
+        </div>
+        {canEditLines ? (
+          <div>
+            <h3 className="mb-3 text-sm font-semibold text-slate-900">Items</h3>
+            <LineItemsEditor lines={lines} setLines={setLines} errors={errors} clearError={clear} />
+          </div>
+        ) : (
+          <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-600">
+            Items can't be changed from your role because their estimated prices are hidden from you. Ask procurement to change items, or cancel this request and create a new one.
+          </p>
+        )}
+        {Object.keys(errors).length > 0 && (
+          <p role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            Some fields need attention: {Object.keys(errors).length} problem(s), marked in red above.
+          </p>
+        )}
+        {conflict ? (
+          <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+            Someone else changed this request while you were editing. Cancel to load the latest version, then make your changes again.
+          </p>
+        ) : (
+          save.isError && <ErrorState error={save.error} />
+        )}
+        <div className="flex flex-wrap justify-end gap-2">
+          <Button variant="secondary" onClick={onCancel} disabled={save.isPending}>
+            Cancel
+          </Button>
+          <Button icon={CheckCircle2} loading={save.isPending} onClick={submit}>
+            {save.isPending ? 'Saving…' : 'Save changes'}
+          </Button>
+        </div>
+      </div>
+    </Card>
+  )
+}
+
+const FIELD_LABELS: Record<string, string> = {
+  needed_by_date: 'needed-by date',
+  delivery_location: 'delivery location',
+  justification: 'justification',
+  notes: 'notes',
+  lines: 'items',
+}
+
+/** Questions procurement asked and how each was answered, so approvers see why the request came back. */
+function QuestionHistory({ questions }: { questions: RequisitionDetail['questions'] }) {
+  return (
+    <Card title="Questions" icon={MessageSquareText} description="Asked by procurement before approval. Answers are made by editing the request.">
+      <ol className="space-y-4" aria-label="Question history">
+        {questions.map((x, i) => {
+          const changed = x.changed_fields.map((f) => FIELD_LABELS[f] ?? humanize(f))
+          return (
+            <li key={`${x.asked_at}-${i}`} className="text-sm" data-testid="question-entry">
+              <p className="font-medium text-slate-900">“{x.question}”</p>
+              <p className="mt-0.5 text-xs text-slate-500">
+                {x.asked_by ?? 'Procurement'} · {formatDate(x.asked_at)}
+              </p>
+              <p className="mt-2 flex items-start gap-1.5 text-slate-700">
+                {x.closed_at ? (
+                  <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-green-600 dark:text-green-400" aria-hidden="true" />
+                ) : (
+                  <Clock className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                )}
+                <span>
+                  {x.closed_at
+                    ? `${x.outcome === 'cancelled' ? 'Cancelled' : 'Resubmitted'} by ${x.closed_by ?? 'unknown'} on ${formatDate(x.closed_at)}`
+                    : 'Waiting for the requester'}
+                  {changed.length > 0 ? `; changed ${changed.join(', ')}.` : x.closed_at && x.outcome === 'resubmitted' ? '; resubmitted without changes.' : '.'}
+                </span>
+              </p>
+            </li>
+          )
+        })}
+      </ol>
+    </Card>
   )
 }
 

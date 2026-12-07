@@ -241,6 +241,56 @@ def test_information_request_loop(api: TestClient, world: World, db: Session) ->
     assert again["status"] == "pending_approval" and again["information_request"] is None
 
 
+def test_question_history_survives_resubmission(api: TestClient, world: World) -> None:
+    """The question disappears from ``information_request`` on resubmit; the history keeps it,
+    with the fields edited in reply and who resubmitted (rebuilt from the audit log)."""
+    as_user(api, world.site)
+    req = post(api, "/requisitions", req_body(world), 201)
+    assert req["questions"] == []
+    req = post(api, f"/requisitions/{req['id']}/submit", {"version": req["version"]})
+    as_user(api, world.procurement)
+    req = post(
+        api,
+        f"/requisitions/{req['id']}/request-information",
+        {"version": req["version"], "message": "Which gate? Crane on site?"},
+    )
+    [open_q] = req["questions"]
+    assert open_q["question"] == "Which gate? Crane on site?"
+    assert open_q["asked_by"] and open_q["closed_at"] is None and open_q["outcome"] is None
+
+    as_user(api, world.site)
+    edited = api.patch(
+        f"{API}/requisitions/{req['id']}",
+        json={
+            "version": req["version"],
+            "delivery_location": "Gate 3",
+            "notes": "Crane Tue AM",
+            # Sent unchanged, as the edit form does: not reported as changed.
+            "needed_by_date": req["needed_by_date"],
+        },
+    )
+    assert edited.status_code == 200, edited.text
+    req = post(api, f"/requisitions/{req['id']}/submit", {"version": edited.json()["version"]})
+    assert req["information_request"] is None
+    [done] = req["questions"]
+    assert done["question"] == "Which gate? Crane on site?"
+    assert done["changed_fields"] == ["delivery_location", "notes"]
+    assert done["outcome"] == "resubmitted" and done["closed_by"] and done["closed_at"]
+
+    # A second round is a separate entry; the first stays closed.
+    as_user(api, world.procurement)
+    req = post(
+        api,
+        f"/requisitions/{req['id']}/request-information",
+        {"version": req["version"], "message": "Partial delivery OK?"},
+    )
+    assert [q["question"] for q in req["questions"]] == [
+        "Which gate? Crane on site?",
+        "Partial delivery OK?",
+    ]
+    assert req["questions"][1]["closed_at"] is None
+
+
 def test_quotation_from_document_is_traceable(
     api: TestClient, world: World, db: Session, worker_scope: SessionScope
 ) -> None:

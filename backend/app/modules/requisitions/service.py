@@ -20,6 +20,7 @@ from app.core.sequences import next_number
 from app.core.tenancy import OrgContext
 from app.modules.approvals import service as approvals
 from app.modules.approvals.models import ApprovalEntity, ApprovalRequest
+from app.modules.audit.models import AuditLog
 from app.modules.audit.service import record_audit
 from app.modules.cost_codes.models import CostCode
 from app.modules.materials.models import Material
@@ -37,6 +38,7 @@ from app.modules.projects.access import (
 from app.modules.projects.models import Project
 from app.modules.requisitions import rules
 from app.modules.requisitions.models import Requisition, RequisitionLine, RequisitionStatus
+from app.modules.users.models import User
 
 S = RequisitionStatus
 
@@ -235,8 +237,14 @@ def update(
         )
     if changes.get("project_id"):
         _project(db, ctx, changes["project_id"])
+    # Audit only the fields whose value changed: forms send every field, and the question
+    # history shows these as "changed …".
+    before: dict[str, Any] = {}
+    after: dict[str, Any] = {}
     for k, v in changes.items():
-        setattr(req, k, v)
+        if getattr(req, k) != v:
+            before[k], after[k] = getattr(req, k), v
+            setattr(req, k, v)
     if lines is not None:
         _replace_lines(db, ctx, req, lines)
     req.version += 1
@@ -246,7 +254,8 @@ def update(
         action="requisition.updated",
         entity_type="requisition",
         entity_id=req.id,
-        after={**changes, "lines_replaced": lines is not None},
+        before=before,
+        after={**after, "lines_replaced": lines is not None},
     )
 
 
@@ -422,3 +431,79 @@ def _on_rejected(
 
 
 approvals.register_handlers(ApprovalEntity.REQUISITION, _on_approved, _on_rejected)
+
+
+# Display order for edited fields (audit JSONB does not keep key order).
+_FIELD_ORDER = ("needed_by_date", "delivery_location", "justification", "notes", "lines")
+
+_QUESTION_EVENTS = (
+    "requisition.information_requested",
+    "requisition.updated",
+    "requisition.submitted",
+    "requisition.cancelled",
+)
+
+
+def question_history(db: Session, req: Requisition) -> list[dict[str, Any]]:
+    """Procurement's questions on this request and what followed each one, rebuilt from the
+    append-only audit log (no separate table): the question, who asked and when, which fields
+    were edited afterwards, and who resubmitted (or cancelled) and when. The open question is
+    the last entry with ``closed_at`` null. Organization-scoped through ``req``."""
+    rows = db.scalars(
+        select(AuditLog)
+        .where(
+            AuditLog.organization_id == req.organization_id,
+            AuditLog.entity_type == "requisition",
+            AuditLog.entity_id == req.id,
+            AuditLog.action.in_(_QUESTION_EVENTS),
+        )
+        .order_by(AuditLog.created_at)
+    ).all()
+    actor_ids = {r.actor_id for r in rows if r.actor_id}
+    names = (
+        {
+            uid: name
+            for uid, name in db.execute(
+                select(User.id, User.full_name).where(User.id.in_(actor_ids))
+            )
+        }
+        if actor_ids
+        else {}
+    )
+    history: list[dict[str, Any]] = []
+    current: dict[str, Any] | None = None
+    for r in rows:
+        who = names.get(r.actor_id) if r.actor_id else None
+        if r.action == "requisition.information_requested":
+            current = {
+                "question": r.reason or "",
+                "asked_by": who,
+                "asked_at": r.created_at,
+                "changed_fields": [],
+                "closed_by": None,
+                "closed_at": None,
+                "outcome": None,
+            }
+            history.append(current)
+        elif current is None or current["closed_at"] is not None:
+            continue
+        elif r.action == "requisition.updated":
+            after = r.after_json or {}
+            fields = [k for k in after if k != "lines_replaced"]
+            if after.get("lines_replaced"):
+                fields.append("lines")
+            merged = set(current["changed_fields"]) | set(fields)
+            current["changed_fields"] = sorted(
+                merged,
+                key=lambda f: (
+                    _FIELD_ORDER.index(f) if f in _FIELD_ORDER else len(_FIELD_ORDER),
+                    f,
+                ),
+            )
+        else:
+            current["closed_by"] = who
+            current["closed_at"] = r.created_at
+            current["outcome"] = (
+                "resubmitted" if r.action == "requisition.submitted" else "cancelled"
+            )
+    return history

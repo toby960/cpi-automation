@@ -271,6 +271,7 @@ def detail(db: Session, ctx: OrgContext, req: Requisition) -> dict[str, Any]:
                 for ln in service.lines_of(db, req)
             ],
             "completeness": {"blocking": check.blocking, "suggestions": check.suggestions},
+            "questions": service.question_history(db, req),
             "approval_request_id": history[-1].id if history else None,
             "rfqs": [
                 {

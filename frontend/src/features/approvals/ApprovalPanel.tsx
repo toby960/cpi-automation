@@ -14,13 +14,16 @@ import { Avatar, inputCls } from '../invoices/kit'
 /** Approval request for a PO or invoice: steps, decisions, and the actions this user may take. */
 export function ApprovalPanel({ requestId, onChanged }: { requestId: string; onChanged: () => void }) {
   const qc = useQueryClient()
+  // Roles without approvals:read (site supervisor) must not call /approvals/{id}: it would
+  // 403 and show a permission error on their own requisition (and it carries amounts, SEC-06).
+  const canRead = usePermission('approvals:read')
   const canReassign = usePermission('approvals:reassign')
   const [comment, setComment] = useState('')
   const [hint, setHint] = useState<string | null>(null)
   const confirm = useConfirm()
   const toast = useToast()
   const key = ['approvals', 'detail', requestId]
-  const q = useQuery({ queryKey: key, queryFn: () => api.get<ApprovalView>(`/approvals/${requestId}`) })
+  const q = useQuery({ queryKey: key, queryFn: () => api.get<ApprovalView>(`/approvals/${requestId}`), enabled: canRead })
   const after = (a: ApprovalView) => {
     qc.setQueryData(key, a)
     setComment('')
@@ -61,6 +64,14 @@ export function ApprovalPanel({ requestId, onChanged }: { requestId: string; onC
     },
   })
 
+  if (!canRead)
+    return (
+      <Card title="Approval" icon={ShieldCheck}>
+        <p className="text-sm text-slate-600">
+          This record has an approval request. Approval details are not available to your role; the status above shows where it stands.
+        </p>
+      </Card>
+    )
   if (q.isPending) return <Loading label="Loading approval…" />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => q.refetch()} />
   const a = q.data

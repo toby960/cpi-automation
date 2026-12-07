@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-07: Edit a requisition after creating it
+
+- The requisition detail page has an **Edit request** form for draft and needs-information
+  requests. Before this, the "Needed before submitting" checklist (for example a missing delivery
+  location) and procurement's "needs information" questions could only be answered by cancelling
+  and re-creating the request, although `PATCH /requisitions/{id}` already existed.
+- Requester or procurement only. Uses the existing version check and audit event (`requisition.updated`).
+- Site supervisors edit header fields only: items stay read-only for them, because a line edit
+  would erase the estimated prices hidden from their role.
+- The create form and the edit form share one line-item editor. Requisition notes are now shown
+  on the detail page.
+- Fix: after a site supervisor submitted a requisition, the page showed "You do not have
+  permission to perform this action". The approval panel loaded `GET /approvals/{id}`, which
+  needs `approvals:read` (not granted to site supervisors, SEC-06). The panel now checks the
+  permission first and shows a short note instead (requisition, purchase order and invoice pages).
+- Question history: a **Questions** card on the requisition page keeps each procurement question
+  with who asked, who resubmitted or cancelled, and which fields were changed in reply. Before,
+  the question vanished on resubmission. Built from the audit log (no migration).
+  `requisition.updated` now audits only fields that actually changed, with their previous values.
+
 ## 2026-12-04: QA round (5 testers, 5 fixers)
 
 - Full QA pass (security, procurement, invoices, approvals/accounting/reports, UI/UX): ~124

@@ -696,8 +696,19 @@ export interface RequisitionDetail extends RequisitionSummary {
     estimated_unit_price: string | null
     cost_code_id: string | null
     specifications: Record<string, string>
+    notes: string | null
   }[]
   completeness: { blocking: string[]; suggestions: string[] }
+  /** Procurement's questions and what followed, rebuilt from the audit log; open one last. */
+  questions: {
+    question: string
+    asked_by: string | null
+    asked_at: string
+    changed_fields: string[]
+    closed_by: string | null
+    closed_at: string | null
+    outcome: 'resubmitted' | 'cancelled' | null
+  }[]
   approval_request_id: string | null
   rfqs: {
     id: string
