@@ -1,4 +1,8 @@
-"""Fictional master data for the demo organizations (Phase 2). Idempotent by natural keys."""
+"""Fictional master data for the demo organizations (Phase 2). Idempotent by natural keys.
+
+The default (small) demo seeds only the subset the demo story and its two extra invoices
+use (``DEMO_*`` below). The full set, with a second tenant, is for automated tests and the
+browser-test database."""
 
 from __future__ import annotations
 
@@ -104,6 +108,21 @@ MATERIALS = [
     ("GEN-FENCE", "Temporary site fencing panel", "General", "ea"),
 ]
 
+# The small demo seed: just what the steel-beam story and the concrete invoices need.
+DEMO_COST_CODES = {"01-500", "03-300", "05-120", "06-100", "26-000"}
+DEMO_PROJECTS = {"DOB-2026", "WMC-2026"}
+DEMO_VENDORS = {"V-ABCSTL", "V-PRAIRIE", "V-LAKESHR", "V-METRO", "V-NSTAR"}
+DEMO_MATERIALS = {
+    "STL-W14X30",
+    "STL-W12X26",
+    "STL-REBAR4",
+    "CON-4000",
+    "LUM-2X4-8",
+    "LUM-PLY34",
+    "ELC-THHN12",
+    "GEN-FENCE",
+}
+
 
 def _get_or_create(
     db: Session,
@@ -131,11 +150,15 @@ def _get_or_create(
     return obj, True
 
 
-def seed_master_data(db: Session, abc: Organization, other: Organization) -> int:
+def seed_master_data(
+    db: Session, abc: Organization, other: Organization | None, *, full: bool = False
+) -> int:
     created = 0
 
     codes: dict[str, CostCode] = {}
     for code, name, category in COST_CODES:
+        if not full and code not in DEMO_COST_CODES:
+            continue
         cc, new = _get_or_create(
             db, CostCode, {"code": code}, {"name": name, "category": category}, abc, "cost_code"
         )
@@ -143,6 +166,8 @@ def seed_master_data(db: Session, abc: Organization, other: Organization) -> int
         created += new
 
     for code, name, terms, status, approved in VENDORS:
+        if not full and code not in DEMO_VENDORS:
+            continue
         _, new = _get_or_create(
             db,
             Vendor,
@@ -161,6 +186,8 @@ def seed_master_data(db: Session, abc: Organization, other: Organization) -> int
         created += new
 
     for sku, name, category, unit in MATERIALS:
+        if not full and sku not in DEMO_MATERIALS:
+            continue
         _, new = _get_or_create(
             db,
             Material,
@@ -173,6 +200,8 @@ def seed_master_data(db: Session, abc: Organization, other: Organization) -> int
 
     users = {u.email: u for u in db.scalars(select(User))}
     for code, name, city, project_status, pm_email, budgets in PROJECTS:
+        if not full and code not in DEMO_PROJECTS:
+            continue
         pm = users.get(pm_email) if pm_email else None
         project, new = _get_or_create(
             db,
@@ -192,6 +221,8 @@ def seed_master_data(db: Session, abc: Organization, other: Organization) -> int
         )
         created += new
         for cc_code, amount in budgets.items():
+            if cc_code not in codes:
+                continue
             exists = db.scalar(
                 select(ProjectBudget.id).where(
                     ProjectBudget.project_id == project.id,
@@ -225,6 +256,10 @@ def seed_master_data(db: Session, abc: Organization, other: Organization) -> int
     ):
         db.add(ProjectAssignment(organization_id=abc.id, project_id=downtown.id, user_id=site.id))
         created += 1
+
+    if other is None:
+        db.flush()
+        return created
 
     # The second tenant gets its own records so isolation can be demonstrated.
     _, new = _get_or_create(

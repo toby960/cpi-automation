@@ -105,10 +105,16 @@ INVOICES = [
 ]
 
 
-def seed_invoices(db: Session, abc: Organization) -> int:
+# The small demo: a clean invoice awaiting approval, and a duplicate of it.
+DEMO_INVOICES = {"INV-MCM-2201", "INV MCM 2201"}
+
+
+def seed_invoices(db: Session, abc: Organization, *, full: bool = False) -> int:
     ctx = _ctx(db, abc, AP)
     created = 0
     for number, vendor_code, printed_name, po_marker, desc, qty, price, _outcome in INVOICES:
+        if not full and number not in DEMO_INVOICES:
+            continue
         vendor = (
             db.scalars(
                 select(Vendor).where(

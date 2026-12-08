@@ -1,4 +1,4 @@
-"""AI_OPPORTUNITIES_PLAN.md steps A-F through the API.
+"""AI assistance through the API.
 
 The mock provider is used throughout (no API key); a few tests swap in a fake "paid"
 provider to prove that bad or hostile model output is discarded and the daily cap holds.

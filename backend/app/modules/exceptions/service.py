@@ -48,7 +48,7 @@ FINANCIAL_CODES = {
 OPERATIONAL_CODES = {
     "duplicate_confirmed": {"duplicate_invoice"},  # the invoice will be rejected
     "resolved_externally": None,  # any type; e.g. supplier sent a correction (then re-match)
-    # Statistical flags (AI_OPPORTUNITIES_PLAN.md §2.8) are advisory and never block, so a
+    # Statistical flags are advisory and never block, so a
     # person may mark them reviewed without finance authority; they then stay quiet.
     "anomaly_reviewed": {"anomaly_price", "anomaly_quantity", "anomaly_split"},
 }

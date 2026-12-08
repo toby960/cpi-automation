@@ -13,7 +13,7 @@ services, so one chain of linked records (and its audit timeline) shows the whol
       accounting system.
 
 Every step is resumable: a rerun completes a partially seeded story and never duplicates.
-The live-demo starting points (REQ-2026-0001, PO-2026-0001, INV-ABC-1048 ...) are separate
+In the full (test) seed, the live-demo starting points (INV-ABC-1048 ...) are separate
 records, left untouched. All data is fictional; the extraction uses the mock provider.
 """
 
@@ -47,7 +47,14 @@ from app.modules.receiving.models import COUNTED_STATUSES, DeliveryRecord
 from app.modules.requisitions.models import Requisition, RequisitionStatus
 from app.modules.sourcing import service as sourcing
 from app.seed import accounting as accounting_seed
-from app.seed.pdf import build_pdf
+from app.seed.documents import (
+    ABC_CONSTRUCTION,
+    InvoiceDocument,
+    InvoiceLine,
+    Party,
+    build_invoice_pdf,
+    supplier_profile,
+)
 from app.seed.purchasing import _ctx
 from app.seed.requisitions import seed_story_requisition
 from app.storage.provider import get_storage
@@ -235,25 +242,40 @@ def _invoice_from_pdf(
 ) -> Invoice:
     """Upload a supplier PDF, run the (mock) extraction job inline, create the invoice."""
     line = po_service.lines_of(db, po)[0]
-    total = (D(qty) * line.unit_price).quantize(D("0.01"))
     today = datetime.now(UTC).date()
-    pdf = build_pdf(
+    corrected = number == CORRECTED
+    notes = (
         [
-            "INVOICE",
-            "Vendor: ABC Steel Supply",
-            f"Invoice Number: {number}",
-            f"Invoice Date: {today.isoformat()}",
-            f"Due Date: {(today + timedelta(days=30)).isoformat()}",
-            f"PO Number: {po.po_number}",
-            "Currency: USD",
-            f"Line: {line.description} | {qty} | {line.unit_of_measure} | "
-            f"{line.unit_price.quantize(D('0.01'))} | {total}",
-            f"Subtotal: {total}",
-            "Tax: 0.00",
-            "Shipping: 0.00",
-            "Discount: 0.00",
-            f"Total: {total}",
+            f"Corrected invoice: replaces {ORIGINAL}. Bills the {qty} beams accepted on "
+            "BOL-ABC-4410 and BOL-ABC-4411; the remaining beams will be invoiced on delivery.",
+            "Mill certificates enclosed.",
         ]
+        if corrected
+        else ["Mill certificates enclosed. Deliveries BOL-ABC-4410 and BOL-ABC-4411."]
+    )
+    pdf = build_invoice_pdf(
+        InvoiceDocument(
+            supplier=supplier_profile("ABC Steel Supply"),
+            bill_to=ABC_CONSTRUCTION,
+            ship_to=Party(
+                "Downtown Office Building",
+                ("Gate 2 laydown yard", "215 W Madison Street", "Chicago, IL 60606"),
+            ),
+            invoice_number=number,
+            invoice_date=today,
+            due_date=today + timedelta(days=30),
+            po_number=po.po_number,
+            lines=[
+                InvoiceLine(
+                    line.description,
+                    D(qty),
+                    line.unit_of_measure,
+                    line.unit_price.quantize(D("0.01")),
+                )
+            ],
+            payment_terms="Net 30",
+            notes=notes,
+        )
     )
     storage = get_storage()
     uploaded = documents.upload(

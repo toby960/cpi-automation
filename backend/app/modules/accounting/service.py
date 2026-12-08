@@ -862,7 +862,7 @@ def _confirm(
 
 # One row per bill line. Bill-level amounts (tax, shipping, discount, bill_total) appear only
 # on the bill's first line (``line_number`` == first, ``bill_header`` == "Y") and are blank on
-# its other lines, so summing a column never double counts (ACC-02). docs/INTEGRATIONS.md.
+# its other lines, so summing a column never double counts (ACC-02).
 CSV_COLUMNS = [
     "bill_header",
     "bill_number",

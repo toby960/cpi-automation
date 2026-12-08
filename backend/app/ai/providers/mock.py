@@ -1,9 +1,13 @@
 """Deterministic mock extractor (D-13): no network, no credentials.
 
-It understands one fictional plain-text layout ("Label: value" lines and
-"Line: description | qty | unit | unit price | total" rows) so tests and demos
-are reproducible. Anything it does not recognise is returned as null with
-confidence 0, which is exactly how a real provider should behave.
+It understands "Label: value" lines and two line-item layouts: explicit
+"Line: description | qty | unit | unit price | total" rows, and the common
+supplier table (a "Description ... Qty ... Amount" header followed by rows ending
+in quantity, unit, unit price and amount). When no vendor is labelled, the payee
+on a "Remit to:" line is used, with high confidence only if the same name also
+stands on its own line (the letterhead). Anything it does not recognise is
+returned as null with confidence 0, which is exactly how a real provider should
+behave.
 """
 
 from __future__ import annotations
@@ -100,6 +104,61 @@ _MONEY_FIELDS = {"subtotal", "tax_amount", "shipping_amount", "discount_amount",
 
 
 _AMBIGUOUS_CONFIDENCE = 0.5
+# Vendor taken from the remit-to payee: corroborated by the letterhead, or not.
+_PAYEE_CONFIRMED_CONFIDENCE = 0.95
+_PAYEE_ONLY_CONFIDENCE = 0.85
+
+_AMOUNT = r"\(?-?\$?\d[\d,]*(?:\.\d+)?\)?"
+_TABLE_ROW = re.compile(
+    rf"^(?P<desc>.+?)\s+(?P<qty>-?\d[\d,]*(?:\.\d+)?)\s+(?P<unit>[A-Za-z][A-Za-z./]{{0,9}})"
+    rf"\s+(?P<price>{_AMOUNT})\s+(?P<total>{_AMOUNT})$"
+)
+_TABLE_END = re.compile(
+    r"^(sub\s?total|total|invoice total|tax|sales tax|freight|shipping|discount)\b", re.I
+)
+_PAGE_MARK = re.compile(r"\bpage \d+ of \d+\b", re.I)
+
+
+def _is_table_header(line: str) -> bool:
+    low = line.lower()
+    return (
+        "description" in low
+        and ("qty" in low or "quantity" in low)
+        and ("amount" in low or "total" in low)
+    )
+
+
+def _table_items(lines: list[str]) -> list[dict[str, Any]]:
+    """Rows of a supplier line-item table. A wrapped description continues on the lines
+    right after its row; page footers and repeated headers between pages are skipped."""
+    items: list[dict[str, Any]] = []
+    in_table = False
+    continuing = False
+    for line in lines:
+        if _is_table_header(line):
+            in_table, continuing = True, False
+            continue
+        if not in_table:
+            continue
+        if _TABLE_END.match(line):
+            break
+        row = _TABLE_ROW.match(line)
+        if row:
+            items.append(
+                {
+                    "description": row["desc"].strip(),
+                    "quantity": _clean_number(row["qty"]) or None,
+                    "unit_of_measure": row["unit"],
+                    "unit_price": _clean_number(row["price"]) or None,
+                    "line_total": _clean_number(row["total"]) or None,
+                }
+            )
+            continuing = True
+        elif continuing and ":" not in line and not _PAGE_MARK.search(line):
+            items[-1]["description"] = f"{items[-1]['description']} {line}"
+        else:
+            continuing = False
+    return items
 
 
 def _clean_number(value: str) -> str:
@@ -166,6 +225,17 @@ class MockLLMProvider:
                         conflicting.add(field)
                         warnings.append(f"{field} appears more than once with different values")
 
+        inferred: dict[str, float] = {}
+        if "vendor_name" not in values and "vendor_address" in values:
+            payee = values["vendor_address"].split(",")[0].strip()
+            if payee and not any(ch.isdigit() for ch in payee):
+                values["vendor_name"] = payee
+                inferred["vendor_name"] = (
+                    _PAYEE_CONFIRMED_CONFIDENCE
+                    if any(ln.lower() == payee.lower() for ln in lines)
+                    else _PAYEE_ONLY_CONFIDENCE
+                )
+
         data: dict[str, Any] = {"document_type": request.document_type.value}
         confidence: dict[str, float] = {}
         for field in _FIELDS_BY_TYPE[request.document_type]:
@@ -175,6 +245,7 @@ class MockLLMProvider:
                 confidence[field] = 0.0
                 continue
             score = _AMBIGUOUS_CONFIDENCE if field in conflicting else FOUND_CONFIDENCE
+            score = min(score, inferred.get(field, score))
             if field in _MONEY_FIELDS:
                 number, problem = parse_number(raw)
                 if problem:
@@ -219,6 +290,8 @@ class MockLLMProvider:
                         "line_total": _clean_number(parts[4]) or None,
                     }
                 )
+        if not items and request.document_type is not DocumentType.DELIVERY_TICKET:
+            items = _table_items(lines)
         data["line_items"] = items
         confidence["line_items"] = FOUND_CONFIDENCE if items else 0.0
         data["confidence"] = confidence
@@ -245,7 +318,7 @@ class RulesExtractor(MockLLMProvider):
         return ProviderResult(provider=self.name, model="label-rules-v1", raw=result.raw)
 
 
-# --- Structured tasks (AI_OPPORTUNITIES_PLAN.md §3.1) ---------------------------------------------
+# --- Structured tasks ---------------------------------------------
 # Deterministic stand-ins for the model, so every AI feature works offline. They are
 # deliberately simple; what matters is that their output goes through the same
 # validation as a real model's.

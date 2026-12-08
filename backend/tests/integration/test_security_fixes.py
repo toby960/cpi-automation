@@ -1,4 +1,4 @@
-"""Regression tests for the security/core QA findings (docs/qa/QA_SECURITY.md SEC-01..SEC-15,
+"""Regression tests for the security/core QA findings (the QA_SECURITY QA review SEC-01..SEC-15,
 QA_PROCUREMENT PROC-04/05, QA_INVOICES INV-11, QA_APPROVALS APR-01 500 part)."""
 
 from __future__ import annotations

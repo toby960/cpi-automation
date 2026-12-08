@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import signal
 import socket
 import time
 import uuid
@@ -147,14 +148,26 @@ def _finish_failed(
         pipeline.on_extraction_failure(job, session_scope, error, will_retry)
 
 
+_stop_requested = False
+
+
+def _request_stop(signum: int, _frame: object) -> None:
+    """SIGTERM/SIGINT (a container stop or redeploy): finish the current job, then exit."""
+    global _stop_requested
+    _stop_requested = True
+    logger.info("worker_stopping", extra={"worker_id": WORKER_ID, "signal": signum})
+
+
 def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
     logger.info(
         "worker_started", extra={"worker_id": WORKER_ID, "llm_provider": settings.llm_provider}
     )
     last_sweep = 0.0
-    while True:
+    while not _stop_requested:
         if time.monotonic() - last_sweep > SWEEP_EVERY_SECONDS:
             last_sweep = time.monotonic()
             try:
@@ -169,8 +182,9 @@ def main() -> None:
         except Exception:
             logger.exception("worker_loop_error")
             job = None
-        if job is None:
+        if job is None and not _stop_requested:
             time.sleep(settings.worker_poll_seconds)
+    logger.info("worker_stopped", extra={"worker_id": WORKER_ID})
 
 
 if __name__ == "__main__":

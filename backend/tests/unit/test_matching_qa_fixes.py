@@ -1,4 +1,4 @@
-"""Regression tests for QA findings on the matching engine (docs/qa/QA_INVOICES.md)."""
+"""Regression tests for QA findings on the matching engine (the QA_INVOICES QA review)."""
 
 from __future__ import annotations
 

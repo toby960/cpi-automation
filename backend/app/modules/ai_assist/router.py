@@ -1,4 +1,4 @@
-"""AI assistance API (docs/AI_OPPORTUNITIES_PLAN.md).
+"""AI assistance API.
 
 Every endpoint checks the same permission and record access as the workflow it
 assists, and every feature is behind its organization switch. Suggestions are advice:

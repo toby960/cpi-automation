@@ -25,9 +25,9 @@ def _counts(db: Session) -> tuple[int, int, int]:
 
 def test_seed_is_idempotent(db: Session) -> None:
     before = _counts(db)
-    first = seed(db)
+    first = seed(db, full=True)
     after_first = _counts(db)
-    second = seed(db)
+    second = seed(db, full=True)
     after_second = _counts(db)
 
     expected_users = len(ABC_USERS) + len(OTHER_USERS)
@@ -38,7 +38,7 @@ def test_seed_is_idempotent(db: Session) -> None:
 
 
 def test_seed_master_data_volumes(db: Session) -> None:
-    seed(db)
+    seed(db, full=True)
     abc = db.scalars(
         select(Organization).where(Organization.name == "ABC Construction Group")
     ).one()
@@ -59,7 +59,7 @@ def test_seed_master_data_volumes(db: Session) -> None:
 
 
 def test_seed_orgs_are_flagged_as_demo_and_roles_distinct(db: Session) -> None:
-    seed(db)
+    seed(db, full=True)
     orgs = db.scalars(select(Organization).where(Organization.is_demo.is_(True))).all()
     assert {o.name for o in orgs} >= {"ABC Construction Group", "Summit Builders"}
     assert len({u.role for u in ABC_USERS}) == len(ABC_USERS)
@@ -70,7 +70,7 @@ def test_seed_purchasing_demo_story(db: Session) -> None:
     from app.modules.purchase_orders.models import PurchaseOrder
     from app.modules.receiving.models import DeliveryRecord
 
-    seed(db)
+    seed(db, full=True)
     abc = db.scalars(
         select(Organization).where(Organization.name == "ABC Construction Group")
     ).one()
@@ -96,7 +96,7 @@ def test_seed_invoices_cover_every_scenario(db: Session) -> None:
     from app.modules.exceptions.models import OPEN_STATUSES, WorkException
     from app.modules.invoices.models import Invoice
 
-    seed(db)
+    seed(db, full=True)
     abc = db.scalars(
         select(Organization).where(Organization.name == "ABC Construction Group")
     ).one()
@@ -132,7 +132,7 @@ def test_seed_opens_approval_requests_for_pending_items(db: Session) -> None:
     from app.modules.approvals.models import ApprovalRequest, RequestStatus
     from app.modules.invoices.models import Invoice, InvoiceStatus
 
-    seed(db)
+    seed(db, full=True)
     pending = db.scalars(select(Invoice).where(Invoice.status == InvoiceStatus.PENDING_APPROVAL))
     for inv in pending:
         assert (
@@ -149,7 +149,7 @@ def test_seed_opens_approval_requests_for_pending_items(db: Session) -> None:
 def test_seed_requisitions(db: Session) -> None:
     from app.modules.requisitions.models import Requisition
 
-    seed(db)
+    seed(db, full=True)
     statuses = sorted(
         r.status.value
         for r in db.scalars(select(Requisition).where(Requisition.notes.like("seed:req-%")))
@@ -162,8 +162,8 @@ def test_seed_accounting_exports_once_and_is_idempotent(db: Session) -> None:
     from app.modules.audit.models import AuditLog
     from app.modules.cost_codes.models import CostCode
 
-    seed(db)
-    seed(db)
+    seed(db, full=True)
+    seed(db, full=True)
     # INV-ABC-1051 (accounting seed) and the corrected story invoice: one bill each.
     assert db.scalar(select(func.count(MockAccountingBill.id))) == 2
     events = db.scalars(select(IntegrationSyncEvent)).all()
@@ -186,8 +186,8 @@ def test_seed_complete_story_is_one_linked_chain(db: Session) -> None:
     from app.modules.requisitions.models import Requisition
     from app.modules.sourcing.models import Quotation
 
-    seed(db)
-    seed(db)  # idempotent: nothing duplicated
+    seed(db, full=True)
+    seed(db, full=True)  # idempotent: nothing duplicated
     req = db.scalars(select(Requisition).where(Requisition.notes == "seed:story-complete")).one()
     assert req.status == "converted"
     quotes = db.scalars(select(Quotation).where(Quotation.requisition_id == req.id)).all()
@@ -224,3 +224,56 @@ def test_seed_complete_story_is_one_linked_chain(db: Session) -> None:
     assert corrected.external_accounting_id
     actions = set(db.scalars(select(AuditLog.action).where(AuditLog.entity_id == corrected.id)))
     assert {"invoice.created", "invoice.approved", "invoice.exported"} <= actions
+
+
+def test_default_demo_seed_is_small_and_complete(db: Session) -> None:
+    """``make seed`` (and a hosted demo): one organization, the story end to end, and a clean
+    invoice with a duplicate of it. No second tenant, no other test scenarios."""
+    from app.modules.exceptions.models import OPEN_STATUSES, WorkException
+    from app.modules.invoices.models import Invoice
+    from app.modules.purchase_orders.models import PurchaseOrder
+    from app.modules.requisitions.models import Requisition
+
+    before = _counts(db)
+    first = seed(db)
+    second = seed(db)
+    assert first.created > 0 and second.created == 0
+    after = _counts(db)
+    assert after == (before[0] + 1, before[1] + len(ABC_USERS), before[2] + len(ABC_USERS))
+    assert not db.scalars(select(Organization).where(Organization.name == "Summit Builders")).all()
+
+    abc = db.scalars(
+        select(Organization).where(Organization.name == "ABC Construction Group")
+    ).one()
+    assert abc.is_demo
+
+    def count(model: type) -> int:
+        return (
+            db.scalar(
+                select(func.count()).select_from(model).where(model.organization_id == abc.id)
+            )
+            or 0
+        )
+
+    assert (count(Project), count(Vendor), count(Material), count(CostCode)) == (2, 5, 8, 5)
+    assert count(PurchaseOrder) == 2  # concrete + the story PO
+    assert count(Requisition) == 1  # the story requisition
+
+    invoices = {
+        i.invoice_number: i
+        for i in db.scalars(select(Invoice).where(Invoice.organization_id == abc.id))
+    }
+    assert set(invoices) == {"INV-MCM-2201", "INV MCM 2201", "INV-ABC-2050", "INV-ABC-2050-R"}
+    assert invoices["INV-MCM-2201"].status == "pending_approval"
+    assert invoices["INV-ABC-2050-R"].status == "exported"
+    assert invoices["INV-ABC-2050"].status == "rejected"
+    duplicate = {
+        e.exception_type
+        for e in db.scalars(
+            select(WorkException).where(
+                WorkException.entity_id == invoices["INV MCM 2201"].id,
+                WorkException.status.in_(OPEN_STATUSES),
+            )
+        )
+    }
+    assert "duplicate_invoice" in duplicate

@@ -4,7 +4,7 @@
 
 Signs in as a demo user, then hits the busiest read endpoints concurrently and prints
 p50/p95/max latency and error counts per endpoint. Point it at a server backed by the
-browser-test database (see docs/TEST_PLAN.md), never at production.
+browser-test database, never at production.
 Exit code 1 if any request failed or any p95 exceeds --p95-budget-ms.
 """
 

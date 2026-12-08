@@ -1,5 +1,5 @@
 /**
- * Hand-built SVG charts (no chart library). Rules from docs/DESIGN_SYSTEM.md:
+ * Hand-built SVG charts (no chart library). Rules:
  * one hue (brand) for magnitude, status colours only for status, values as text labels,
  * a hover/focus tooltip, and a text/table alternative next to every chart.
  * Geometry may use floats; every number a person reads comes from the API's decimal strings.

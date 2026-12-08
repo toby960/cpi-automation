@@ -1,44 +1,76 @@
 # Construction Procurement & AP Automation Platform
 
-A multi-tenant platform that connects purchase orders, deliveries, supplier
-invoices, three-way matching, approvals, and accounting export in one auditable
-workflow. **Demo product:** all companies, users, and data are fictional.
+A multi-tenant platform that connects material requests, supplier quotes, purchase orders,
+deliveries, supplier invoices, three-way matching, approvals and accounting export in one auditable
+workflow. **Demo product:** all companies, users and data are fictional, and nothing shown is a
+real customer result.
 
-- Product: [docs/PRODUCT_OVERVIEW.md](docs/PRODUCT_OVERVIEW.md)
-- Architecture: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- Plan and phase status: [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md)
-- Decisions: [docs/ASSUMPTIONS_AND_DECISIONS.md](docs/ASSUMPTIONS_AND_DECISIONS.md)
-- Agent working agreement: [CLAUDE.md](CLAUDE.md)
+Agent working agreement: [CLAUDE.md](CLAUDE.md).
 
-## Current status
+## What it does
 
-Phases 1–10 complete: organizations, roles and tenant isolation; master data with versioned budgets;
-document upload with AI-assisted extraction (AI used sparingly) and human review; purchase orders
-with approvals and change orders; partial receiving; invoice intake, three-way matching and an
-exception queue; policy-driven approvals with separation of duties, notifications and reminders;
-requisitions, RFQs and quote comparison feeding draft POs. Phase 8 adds idempotent accounting export (mock push or CSV) with reconciliation after timeouts. Phase 9 adds the operational dashboard and five reports (AP aging, project spend, PO fulfillment, processing and AI use, vendor performance) with CSV. Phase 10 hardened it (security review, shared rate limits, audit log in the app, isolated browser tests, tested backup and restore, load and accessibility checks) and added user, admin, demo and pilot documentation. A completion pass added member management, audited control settings, exception follow-up with suppliers, delivery photos, a full approval-policy editor and the complete demo story. AI assistance (docs/AI_OPPORTUNITIES_PLAN.md) adds suggestions for PO and quote lines, vendor and PO candidates, exception summaries, supplier email wording, requisition questions, ask-your-data and spend anomaly flags. Each is off until switched on, and each needs a person to accept it. A side-by-side comparison with today's rules is in docs/AI_EVALUATION.md (`make ai-eval`). Before a real pilot, close the gaps in docs/PILOT_ONBOARDING.md and docs/SECURITY_AND_PRIVACY.md.
+- **Organizations and roles:** owner, admin, finance controller, AP specialist, procurement
+  manager, project manager, site supervisor, auditor. Every query is scoped to one organization;
+  project roles see only assigned projects.
+- **Procurement:** requisitions, RFQs, quote comparison with a rule-based recommendation, purchase
+  orders with approvals and change orders, partial deliveries with damaged/rejected quantities and
+  corrections that never erase history.
+- **Accounts payable:** invoice upload, extraction (rules first, AI only as a fallback), human
+  review, duplicate detection, two-/three-way matching against PO and accepted quantities, an
+  exception queue, policy-driven approvals with separation of duties, accounting export (mock push
+  or CSV) that is idempotent and reconciles after timeouts.
+- **Reports:** dashboard, AP aging, project spend vs budget, PO fulfillment, processing and AI
+  use, vendor performance, CSV downloads. Every figure is a live database query.
+- **AI assistance** (each feature off until an admin switches it on): line, vendor and PO
+  suggestions, exception summaries, supplier e-mail wording, requisition questions, ask-your-data
+  and spend anomaly flags. Nothing changes until a person accepts a suggestion.
+- **Audit:** every important action is recorded in an append-only audit log.
 
-## Prerequisites
+| Moment | AI | Rules | Person |
+|--------|----|-------|--------|
+| Reading an invoice | Only if rules fall short (mock by default) | Text-layer reader, arithmetic checks | Reviews and accepts |
+| Quote recommendation | No | Yes | Selects the quote |
+| Matching, duplicates, variances | No | Yes | Resolves exceptions |
+| Approval routing | No | Approval policy | Approves |
+| Accounting export | No | Mapping checks, idempotency | Prepares and exports |
+| Suggestions and summaries | Optional | Tried first | Accepts or rejects |
 
-- Docker Desktop (running)
-- [uv](https://docs.astral.sh/uv/) (Python 3.12 is installed automatically if missing)
-- Node 20+ and pnpm 10
-- `make`
+## Local development
 
-## Setup
+Prerequisites: Docker Desktop (running), [uv](https://docs.astral.sh/uv/) (installs Python 3.12 if
+missing), Node 20+ and pnpm 10, `make`.
 
 ```bash
 cp .env.example .env      # placeholders only; adjust if needed
 make db-up                # Postgres 16 on localhost:5433 (dev + test databases)
 make install              # backend + frontend dependencies
 make migrate              # apply migrations to the dev database
-make seed                 # fictional demo org + users (safe to rerun)
+make seed                 # small fictional demo (safe to rerun)
 make api                  # API on http://localhost:8000
-make worker               # in another terminal: background extraction jobs
+make worker               # in another terminal: background jobs
 make web                  # in another terminal: app on http://localhost:5173
 ```
 
-Demo sign-in (fictional accounts, password `demo-password-2026`, override with `SEED_DEMO_PASSWORD`):
+API docs (OpenAPI, development only): <http://localhost:8000/api/v1/docs>
+
+| Command | What it does |
+|---------|--------------|
+| `make test` | All backend tests (needs `make db-up`); uses the separate `construction_ops_test` database |
+| `make test-unit` | Tests that do not need the database |
+| `make check` | Backend lint, types and tests plus frontend checks (what CI runs) |
+| `make e2e` | Browser tests on a freshly recreated `construction_ops_e2e` database; never touches dev data |
+| `make seed-full` | Demo plus every test scenario and a second tenant (development only) |
+| `make backup` / `make restore-check` | Dump the dev database and documents into `backups/`; restore the newest into a scratch database and verify |
+| `make format` | Auto-format and fix lint issues |
+| `make migration m="..."` | New autogenerated migration |
+| `make help` | List every command |
+
+## Demo
+
+### Accounts
+
+Password locally: `demo-password-2026` (override with `SEED_DEMO_PASSWORD`). On a hosted demo it is
+the `SEED_DEMO_PASSWORD` the operator chose.
 
 | Role | Email |
 |------|-------|
@@ -47,42 +79,118 @@ Demo sign-in (fictional accounts, password `demo-password-2026`, override with `
 | AP Specialist | alex.ap@abc-construction.example |
 | Procurement Manager | priya.procurement@abc-construction.example |
 | Project Manager | morgan.pm@abc-construction.example |
-| Site Supervisor | sam.site@abc-construction.example |
+| Site Supervisor | sam.site@abc-construction.example (Downtown Office Building only) |
 | Auditor | ari.auditor@abc-construction.example |
-| Admin, second tenant (Summit Builders) | casey.admin@summit-builders.example |
 
-API docs (OpenAPI): <http://localhost:8000/api/v1/docs>
+### What `make seed` creates
 
-## Everyday commands
+One fictional organization, ABC Construction Group, with 2 projects, 5 vendors, 8 materials and 5
+cost codes with budgets. Record numbers use the year the seed ran.
 
-| Command          | What it does                                    |
-|------------------|-------------------------------------------------|
-| `make test`      | All backend tests (needs `make db-up`)          |
-| `make test-unit` | Tests that do not need the database             |
-| `make check`     | Backend lint/types/tests + frontend checks (what CI runs) |
-| `make e2e`       | Browser tests on a fresh `construction_ops_e2e` database (needs db-up); never touches dev data |
-| `make backup`    | Dump the dev database and local documents into `backups/` (gitignored) |
-| `make ai-eval`   | Side-by-side: today's matching rules vs new rules vs rules + AI (no database) |
-| `make restore-check` | Restore the newest backup into a scratch database and verify every table |
-| `make format`    | Auto-format and fix lint issues                 |
-| `make migration m="add vendors"` | New autogenerated migration     |
+| Record | State |
+|--------|-------|
+| REQ-2026-0001 | 100 W14x30 beams requested by Sam, approved by Morgan, RFQ to three suppliers, three quotes, recommended quote selected, converted |
+| PO-2026-0001 | Metro Concrete, $9,900, fully received |
+| PO-2026-0002 | ABC Steel Supply, 100 beams at $120, approved, sent, acknowledged; 40 + 35 received, **25 remaining** |
+| INV-ABC-2050 | 100 beams billed; 25-unit quantity exception; supplier asked (mock e-mail); rejected as superseded |
+| INV-ABC-2050-R | Corrected invoice for 75 beams: matched, approved, **exported** to the mock accounting system |
+| INV-MCM-2201 | Clean $9,900 invoice, **pending approval** (project manager, then controller) |
+| INV MCM 2201 | Same invoice with a different number format: **suspected duplicate** exception |
 
-Tests use the separate `construction_ops_test` database and never touch development data.
+The story's supplier invoices are real PDFs laid out like a supplier's own: letterhead, invoice
+details, bill-to and ship-to, a line-item table, totals, notes and remit-to details. They are
+read by the same extractor as any upload. The upload samples in `frontend/e2e/fixtures/` use the
+same template; regenerate them with
+`cd backend && uv run python -m app.seed.documents ../frontend/e2e/fixtures`.
 
-## Endpoints
+### Suggested walkthrough (about 15 minutes)
 
-| Method | Path                    | Purpose                                   |
-|--------|-------------------------|-------------------------------------------|
-| GET    | `/api/v1/health`        | Liveness                                  |
-| GET    | `/api/v1/health/ready`  | Readiness (checks the database; 503 if down) |
+1. **Olivia:** Overview tiles and charts; every figure is a database query.
+2. **Sam:** request materials on a phone-width window; Morgan approves it.
+3. **Priya:** REQ-2026-0001 quote comparison and the recommendation; PO-2026-0002 approvals and
+   audit timeline.
+4. **Alex:** INV-ABC-2050 match evidence (ordered 100, accepted 75, billed 100) and the supplier
+   message; INV-ABC-2050-R exported.
+5. **Sam:** on PO-2026-0002, record the last 25 beams.
+6. **Alex:** confirm the INV MCM 2201 duplicate (kept and rejected, never deleted).
+7. **Morgan, then Frank:** approve INV-MCM-2201; **Alex** prepares and exports it (worker running).
+8. **Frank:** Reports and "Ask about your data"; **Ari:** the same pages read-only, and the audit log.
 
-See [docs/API_GUIDE.md](docs/API_GUIDE.md) for authentication, CSRF and list conventions.
+Do not present any figure as a customer result or saving. E-mail and accounting are mocks; no
+payments are made.
 
-Every response carries an `X-Request-ID` header. Errors use the envelope
-`{"error": {"code", "message", "request_id", "details?"}}`.
+To start the local demo over (**deletes all local data**): `docker compose down -v && make db-up
+migrate seed`.
 
-## Notes
+## Production / hosted demo
 
-- Use the Docker Compose PostgreSQL 16 (port 5433), not a locally installed PostgreSQL: the spec requires 16+.
-- The local Postgres password in `docker-compose.yml` is for development only.
-- Never commit `.env`, credentials, real invoices, or customer data.
+`docker-compose.prod.yml` runs everything on one host:
+
+| Service | What it is | Published |
+|---------|-----------|-----------|
+| `web` | Caddy: serves the built app, proxies `/api`, gets HTTPS certificates automatically | 80, 443 |
+| `api` | FastAPI (`backend/Dockerfile`), non-root | no |
+| `worker` | Same image: extraction, accounting export, approval reminders | no |
+| `migrate` | Same image: applies migrations once before `api` and `worker` start | no |
+| `postgres` | Postgres 16 | no |
+
+Requirements: a Linux host with Docker and the Compose plugin, a DNS name pointing at it, and ports
+80 and 443 open. HTTPS is required because session cookies are secure-only in production.
+
+```bash
+cp .env.production.example .env.production   # fill it in (see below); it is gitignored
+make prod-up                                   # build, migrate, start
+make prod-seed                                 # hosted demo only: load the demo data
+make prod-logs                                 # follow logs
+make prod-down                                 # stop (data volumes are kept)
+```
+
+| Setting | Value |
+|---------|-------|
+| `DOMAIN` | Public host name, e.g. `demo.example.com` (`localhost` to try it locally) |
+| `POSTGRES_PASSWORD` | `openssl rand -hex 24` |
+| `AUTH_SECRET_KEY` | `openssl rand -hex 32` (the API refuses to start with less than 32 characters) |
+| `ALLOW_DEMO_SEED` | `true` only for a hosted demo; never where real data lives |
+| `SEED_DEMO_PASSWORD` | Hosted demo: a new password of 12+ characters for the demo users (never printed) |
+| `SHOW_DEMO_ACCOUNTS` | Hosted demo: `true` shows the demo-user picker on the sign-in page |
+| `LLM_PROVIDER` | `mock` (no key) or `openai` with `OPENAI_API_KEY` and `OPENAI_MODEL` |
+
+Updating: `git pull && make prod-up` (new migrations run first).
+
+Backups (keep them off the host, and test a restore):
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.production exec -T postgres \
+  sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > backup-$(date +%F).dump
+docker run --rm -v construction-ops-prod_documents:/data -v "$PWD":/out alpine \
+  tar czf /out/documents-$(date +%F).tgz -C /data .
+```
+
+Reset a hosted demo (**deletes its database, documents and certificates**):
+`docker compose -f docker-compose.prod.yml --env-file .env.production down -v`, then
+`make prod-up` and `make prod-seed`. Let's Encrypt rate-limits new certificates, so don't do this
+many times a day.
+
+Health: `https://<DOMAIN>/api/v1/health` (liveness) and `/api/v1/health/ready` (database). Logs are
+JSON on stdout with a request ID per API line. API docs are off in production.
+
+## API conventions
+
+- All endpoints are under `/api/v1`. Sign in with `POST /api/v1/auth/login`; the session is an
+  HttpOnly cookie, and every write must echo the `cpa_csrf` cookie in the `X-CSRF-Token` header.
+- Every response carries `X-Request-ID`. Errors use
+  `{"error": {"code", "message", "request_id", "details?"}}`.
+- Another organization's record returns 404, never its data.
+
+## Known limitations
+
+- No real e-mail or accounting connection yet (mock adapters; CSV export with a confirmed
+  reference is the manual path). No payments, supplier portal, PO PDF dispatch, credit notes or OCR.
+- AI assistance has only been run with the mock provider; measure acceptance rates on real use
+  (Processing & AI report) before relying on it.
+- Production is one host: no managed database, object storage or off-host backups.
+- There is no command yet to create the first organization and owner on an empty production
+  instance, so a real pilot needs that first. Afterwards the owner invites everyone from
+  **Settings > Members**; invitation and reset links must be delivered by hand (no e-mail).
+- Use the Docker Compose Postgres 16 (port 5433) locally; its password is for development only.
+- Never commit `.env`, `.env.production`, credentials, real invoices or customer data.

@@ -1,4 +1,4 @@
-"""Deterministic description similarity (AI_OPPORTUNITIES_PLAN.md §2.1, §2.2).
+"""Deterministic description similarity.
 
 Pure functions, no database and no AI. Used to *suggest* a line or vendor; a person
 always confirms. Size/grade tokens ("W8x31", "3/4in", "20ft", "#4", "4000psi") weigh

@@ -8,7 +8,7 @@ Adapters:
 * ``MockAccountingProvider`` - an in-database stand-in, available without credentials.
 * CSV mode has no adapter: AP downloads a CSV, imports it by hand, and records the
   reference the accounting system assigned (``manual-confirm``).
-* QuickBooks Online is deferred until sandbox credentials exist (see docs/INTEGRATIONS.md).
+* QuickBooks Online is deferred until sandbox credentials exist.
 """
 
 from __future__ import annotations

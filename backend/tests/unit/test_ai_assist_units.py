@@ -1,4 +1,4 @@
-"""AI_OPPORTUNITIES_PLAN.md: deterministic similarity, output validation, task schemas and
+"""AI assistance: deterministic similarity, output validation, task schemas and
 the offline mock (no database, no network)."""
 
 from __future__ import annotations

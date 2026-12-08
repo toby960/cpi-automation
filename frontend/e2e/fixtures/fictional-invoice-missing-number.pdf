@@ -1,32 +1,97 @@
 %PDF-1.4
+%‚„œ”
 1 0 obj
 << /Type /Catalog /Pages 2 0 R >>
 endobj
 2 0 obj
-<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
 endobj
 3 0 obj
-<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+<< /Title (Invoice draft - ABC Steel Supply) /Author (ABC Steel Supply) /Subject (Invoice draft to ABC Construction Group \(fictional demo document\)) /Creator (Construction Ops demo seed) /Producer (Construction Ops) /CreationDate (D:20261201000000Z) >>
 endobj
 4 0 obj
-<< /Length 375 >>
-stream
-BT /F1 10 Tf 50 750 Td 13 TL (INVOICE) Tj T* (Vendor: ABC Steel Supply) Tj T* (Invoice Date: 2026-12-01) Tj T* (Due Date: 2026-12-31) Tj T* (PO Number: PO-2026-0082) Tj T* (Currency: USD) Tj T* (Line: Steel beam W12x26 | 100 | ea | 120.00 | 12000.00) Tj T* (Subtotal: 12000.00) Tj T* (Tax: 0.00) Tj T* (Shipping: 0.00) Tj T* (Discount: 0.00) Tj T* (Total: 12,000.00) Tj T* ET
-endstream
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> /F2 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> >> >> >>
 endobj
 5 0 obj
-<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+<< /Length 5672 >>
+stream
+q 0.6 0.38 0.08 rg 0 782 612 10 re f Q
+q 0.6 0.38 0.08 rg 56 710 m 82 710 l 86.42 710 90 713.58 90 718 c 90 744 l 90 748.42 86.42 752 82 752 c 56 752 l 51.58 752 48 748.42 48 744 c 48 718 l 48 713.58 51.58 710 56 710 c h f Q
+BT 0 Tc /F2 15 Tf 1 1 1 rg 1 0 0 1 58.58 725 Tm (AS) Tj ET
+BT 0 Tc /F2 17 Tf 0.12 0.15 0.2 rg 1 0 0 1 102 738 Tm (ABC Steel Supply) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 102 723 Tm (Structural steel  |  Rebar  |  Cut-to-length fabrication) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 102 711 Tm (\(219\) 555-0142  |  billing@abcstl.example  |  abcstl.example) Tj ET
+BT 1.5 Tc /F2 26 Tf 0.42 0.27 0.06 rg 1 0 0 1 448.09 736 Tm (INVOICE) Tj ET
+q 0.97 0.95 0.93 rg 356 603 m 558 603 l 561.31 603 564 605.69 564 609 c 564 686 l 564 689.31 561.31 692 558 692 c 356 692 l 352.69 692 350 689.31 350 686 c 350 609 l 350 605.69 352.69 603 356 603 c h f Q
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 392.39 674 Tm (Invoice Date:) Tj ET
+BT 0 Tc /F2 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 450 674 Tm (2026-12-01) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 403.73 659 Tm (Due Date:) Tj ET
+BT 0 Tc /F2 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 450 659 Tm (2026-12-31) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 394.77 644 Tm (PO Number:) Tj ET
+BT 0 Tc /F2 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 450 644 Tm (PO-2026-0082) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 379.65 629 Tm (Payment Terms:) Tj ET
+BT 0 Tc /F2 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 450 629 Tm (Net 30) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 405.16 614 Tm (Currency:) Tj ET
+BT 0 Tc /F2 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 450 614 Tm (USD) Tj ET
+BT 1 Tc /F2 7.5 Tf 0.42 0.27 0.06 rg 1 0 0 1 48 684 Tm (BILL TO) Tj ET
+q 0.85 0.87 0.9 RG 0.5 w 48 679 m 173 679 l S Q
+BT 0 Tc /F2 9.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 665 Tm (ABC Construction Group) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 652 Tm (Accounts Payable) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 640.5 Tm (400 W Lake Street, Suite 900) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 629 Tm (Chicago, IL 60606) Tj ET
+BT 1 Tc /F2 7.5 Tf 0.42 0.27 0.06 rg 1 0 0 1 189 684 Tm (SHIP TO) Tj ET
+q 0.85 0.87 0.9 RG 0.5 w 189 679 m 314 679 l S Q
+BT 0 Tc /F2 9.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 189 665 Tm (Downtown Office Building) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 189 652 Tm (Gate 2 laydown yard) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 189 640.5 Tm (215 W Madison Street) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 189 629 Tm (Chicago, IL 60606) Tj ET
+q 0.6 0.38 0.08 rg 51 555 m 561 555 l 562.66 555 564 556.34 564 558 c 564 574 l 564 575.66 562.66 577 561 577 c 51 577 l 49.34 577 48 575.66 48 574 c 48 558 l 48 556.34 49.34 555 51 555 c h f Q
+BT 0.8 Tc /F2 7.5 Tf 1 1 1 rg 1 0 0 1 58 562.5 Tm (DESCRIPTION) Tj ET
+BT 0.8 Tc /F2 7.5 Tf 1 1 1 rg 1 0 0 1 360.98 562.5 Tm (QTY) Tj ET
+BT 0.8 Tc /F2 7.5 Tf 1 1 1 rg 1 0 0 1 392 562.5 Tm (UNIT) Tj ET
+BT 0.8 Tc /F2 7.5 Tf 1 1 1 rg 1 0 0 1 438.3 562.5 Tm (UNIT PRICE) Tj ET
+BT 0.8 Tc /F2 7.5 Tf 1 1 1 rg 1 0 0 1 517.09 562.5 Tm (AMOUNT) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 58 541 Tm (Steel beam W12x26) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 362.99 541 Tm (100) Tj ET
+BT 0 Tc /F1 9 Tf 0.42 0.46 0.52 rg 1 0 0 1 392 541 Tm (ea) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 460.48 541 Tm (120.00) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 513.97 541 Tm (12,000.00) Tj ET
+q 0.85 0.87 0.9 RG 0.75 w 48 533 m 564 533 l S Q
+BT 0 Tc /F1 9 Tf 0.42 0.46 0.52 rg 1 0 0 1 354 515 Tm (Subtotal:) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 508.96 515 Tm ($12,000.00) Tj ET
+BT 0 Tc /F1 9 Tf 0.42 0.46 0.52 rg 1 0 0 1 354 499 Tm (Sales Tax:) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 531.48 499 Tm ($0.00) Tj ET
+BT 0 Tc /F1 9 Tf 0.42 0.46 0.52 rg 1 0 0 1 354 483 Tm (Freight:) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 531.48 483 Tm ($0.00) Tj ET
+BT 0 Tc /F1 9 Tf 0.42 0.46 0.52 rg 1 0 0 1 354 467 Tm (Discount:) Tj ET
+BT 0 Tc /F1 9 Tf 0.12 0.15 0.2 rg 1 0 0 1 531.48 467 Tm ($0.00) Tj ET
+q 0.6 0.38 0.08 rg 348 433 m 560 433 l 562.21 433 564 434.79 564 437 c 564 457 l 564 459.21 562.21 461 560 461 c 348 461 l 345.79 461 344 459.21 344 457 c 344 437 l 344 434.79 345.79 433 348 433 c h f Q
+BT 0 Tc /F2 10.5 Tf 1 1 1 rg 1 0 0 1 354 443 Tm (Invoice Total:) Tj ET
+BT 0 Tc /F2 12 Tf 1 1 1 rg 1 0 0 1 493.95 443 Tm ($12,000.00) Tj ET
+BT 0 Tc /F1 7.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 498.57 421 Tm (Amounts in USD) Tj ET
+BT 1 Tc /F2 7.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 48 515 Tm (NOTES) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 501 Tm (Thank you for your business.) Tj ET
+BT 1 Tc /F2 7.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 48 480.5 Tm (PAYMENT) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 466.5 Tm (Please pay within the stated terms \(Net 30\) and quote the invoice) Tj ET
+BT 0 Tc /F1 8.5 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 455 Tm (number with your remittance.) Tj ET
+q 0.85 0.87 0.9 RG 0.75 w 48 92 m 564 92 l S Q
+BT 0 Tc /F1 8 Tf 0.12 0.15 0.2 rg 1 0 0 1 48 76 Tm (Remit to: ABC Steel Supply, 1200 Foundry Road, Gary, IN 46402) Tj ET
+BT 0 Tc /F1 8 Tf 0.42 0.46 0.52 rg 1 0 0 1 48 63 Tm (Questions about this invoice: billing@abcstl.example  |  \(219\) 555-0142) Tj ET
+q 1 0.97 0.9 rg 0.93 0.78 0.45 RG 0.5 w 51 30 m 561 30 l 562.66 30 564 31.34 564 33 c 564 49 l 564 50.66 562.66 52 561 52 c 51 52 l 49.34 52 48 50.66 48 49 c 48 33 l 48 31.34 49.34 30 51 30 c h B Q
+BT 0 Tc /F1 7.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 58 38 Tm (Fictional document generated for a software demonstration. Not a real invoice.) Tj ET
+BT 0 Tc /F2 7.5 Tf 0.42 0.46 0.52 rg 1 0 0 1 514.4 38 Tm (Page 1 of 1) Tj ET
+endstream
 endobj
 xref
 0 6
 0000000000 65535 f 
-0000000009 00000 n 
-0000000058 00000 n 
-0000000115 00000 n 
-0000000241 00000 n 
-0000000667 00000 n 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000121 00000 n 
+0000000391 00000 n 
+0000000684 00000 n 
 trailer
-<< /Size 6 /Root 1 0 R >>
+<< /Size 6 /Root 1 0 R /Info 3 0 R >>
 startxref
-737
+6408
 %%EOF

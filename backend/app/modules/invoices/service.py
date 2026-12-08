@@ -675,7 +675,7 @@ def _evaluate(db: Session, inv: Invoice, *, lock: bool) -> _Evaluation:
     result = engine.evaluate(
         facts, _po_facts(db, inv, po) if po else None, policy, _duplicates(db, inv)
     )
-    # Optional statistical flags (AI_OPPORTUNITIES_PLAN.md §2.8): never blocking.
+    # Optional statistical flags: never blocking.
     from app.modules.ai_assist import anomalies, features  # local: avoid an import cycle
 
     if features.enabled(org, "anomaly_flags"):

@@ -1,6 +1,6 @@
 """Reports (Phase 9). Every figure is a tenant-scoped database query; nothing is estimated.
 
-Definitions (also in docs/REPORTING.md):
+Definitions:
 * Committed cost: approved-or-later PO lines (ordered minus cancelled, at PO price).
 * Approved spend: invoice lines on approved / ready-for-export / exported invoices.
 * Pending spend: invoice lines on invoices still matching, in exception or awaiting approval.
@@ -625,7 +625,7 @@ class Performance:
 
 
 def ai_feature_usage(db: Session, org: uuid.UUID, since: datetime) -> list[dict[str, Any]]:
-    """Suggestions by feature (AI_OPPORTUNITIES_PLAN.md §3.6): how many were made, by which
+    """Suggestions by feature: how many were made, by which
     tier (rules / alias / AI), how many people accepted, and the tokens used."""
     from app.modules.ai_assist.features import FEATURES, FREE_PROVIDERS
     from app.modules.ai_assist.models import AISuggestion

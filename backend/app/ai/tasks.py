@@ -1,4 +1,4 @@
-"""Small structured AI tasks beyond extraction (docs/AI_OPPORTUNITIES_PLAN.md).
+"""Small structured AI tasks beyond extraction.
 
 Each task has a versioned prompt and a strict output schema. The model only reads,
 ranks, suggests or drafts: every output is validated by ``app.modules.ai_assist``

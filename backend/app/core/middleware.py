@@ -21,8 +21,8 @@ REQUEST_ID_HEADER = "x-request-id"
 _VALID_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 
 # Baseline headers for every API response (an endpoint may set a stricter one itself, e.g.
-# the document preview's sandboxed CSP). The SPA's own CSP belongs on the static host; see
-# docs/SECURITY_AND_PRIVACY.md.
+# the document preview's sandboxed CSP). The SPA's own headers are set by the static host
+# (frontend/Caddyfile).
 SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
     (b"x-content-type-options", b"nosniff"),
     (b"x-frame-options", b"DENY"),

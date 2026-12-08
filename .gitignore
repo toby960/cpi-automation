@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.production.example
 *.pem
 *.key
 secrets/
@@ -40,7 +41,5 @@ backend/storage/
 # Database and document backups (contain business data)
 backups/
 
-# QA-session artifacts (reports, isolated-environment tooling, scratch state): local only
-docs/qa/
-scripts/qa_env.sh
+# Scratch state files: local only
 backend/state*.json

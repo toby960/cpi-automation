@@ -1,4 +1,4 @@
-"""QA fixes for accounting export (docs/qa/QA_APPROVALS_ACCOUNTING_REPORTS.md, ACC-*)."""
+"""QA fixes for accounting export (the QA_APPROVALS_ACCOUNTING_REPORTS QA review, ACC-*)."""
 
 from __future__ import annotations
 

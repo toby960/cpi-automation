@@ -42,7 +42,7 @@ class ProviderResult:
 
 @dataclass(frozen=True)
 class TaskRequest:
-    """A small structured AI task (AI_OPPORTUNITIES_PLAN.md §3.1).
+    """A small structured AI task.
 
     ``input`` holds only the facts the task needs (no tenant identifiers, no raw
     documents). The task definition (prompt, output schema) lives in ``app.ai.tasks``."""

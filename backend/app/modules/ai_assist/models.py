@@ -1,4 +1,4 @@
-"""AI suggestion records and learned supplier wording (AI_OPPORTUNITIES_PLAN.md §3.2, §2.7)."""
+"""AI suggestion records and learned supplier wording."""
 
 from __future__ import annotations
 

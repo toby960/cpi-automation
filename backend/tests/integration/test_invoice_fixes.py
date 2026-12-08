@@ -1,4 +1,4 @@
-"""Regression tests for the QA findings in docs/qa/QA_INVOICES.md (INV-*) and APR-05."""
+"""Regression tests for the QA findings in the QA_INVOICES QA review (INV-*) and APR-05."""
 
 from __future__ import annotations
 

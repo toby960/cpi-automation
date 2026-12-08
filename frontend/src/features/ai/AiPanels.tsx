@@ -1,5 +1,5 @@
 /**
- * AI assistance UI (docs/AI_OPPORTUNITIES_PLAN.md §3.5): one clear "suggestion" pattern.
+ * AI assistance UI: one clear "suggestion" pattern.
  * Every suggestion shows where it came from (rules, learned wording or AI) and why, and
  * changes nothing until a person accepts it. The server enforces every rule again.
  */

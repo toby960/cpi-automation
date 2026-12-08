@@ -1,0 +1,41 @@
+# One origin for the app and the API, so session cookies stay first-party (no CORS).
+# DOMAIN=demo.example.com gets a Let's Encrypt certificate automatically (ports 80 and 443
+# must reach this host). DOMAIN=localhost uses Caddy's local certificate authority.
+{$DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Uploads are capped by the API (DOCUMENT_MAX_UPLOAD_MB); this is an outer bound.
+	request_body {
+		max_size 210MB
+	}
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+
+	# Hashed build assets never change; everything else (index.html on any route) is
+	# revalidated so a redeploy is picked up at once.
+	@assets path /assets/*
+	header @assets Cache-Control "public, max-age=31536000, immutable"
+	@other not path /assets/*
+	header @other Cache-Control "no-cache"
+
+	log {
+		output stdout
+		format json
+	}
+}

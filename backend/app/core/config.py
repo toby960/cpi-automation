@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     # Any signed-in user may create an organization (demo/self-service). Unset means on in
     # development/test and OFF in staging/production (QA SEC-11); set it explicitly to override.
     allow_organization_signup: bool | None = None
+    # The fictional demo seed refuses to run in staging/production unless this is true
+    # (a hosted demo). Never set it on a deployment that holds real customer data.
+    allow_demo_seed: bool = False
     # Self-service cap: a person may own at most this many organizations they created.
     max_owned_organizations: int = Field(default=5, ge=1, le=100)
     openai_api_key: SecretStr = SecretStr("")

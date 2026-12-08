@@ -1,4 +1,4 @@
-"""AI assistance (docs/AI_OPPORTUNITIES_PLAN.md): ai_suggestions and vendor_materials.
+"""AI assistance: ai_suggestions and vendor_materials.
 
 Revision ID: 0012
 Revises: 0011

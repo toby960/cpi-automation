@@ -1,5 +1,5 @@
 /**
- * AI assistance (docs/AI_OPPORTUNITIES_PLAN.md): types and hooks.
+ * AI assistance: types and hooks.
  * Every feature is behind an organization switch; the UI hides controls when it is off,
  * and the server refuses them anyway.
  */

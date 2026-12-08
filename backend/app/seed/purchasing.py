@@ -62,7 +62,9 @@ def _line(
     )
 
 
-def seed_purchasing(db: Session, abc: Organization) -> int:
+def seed_purchasing(db: Session, abc: Organization, *, full: bool = False) -> int:
+    """The small demo gets only the concrete PO (for a clean invoice and its duplicate);
+    the steel-beam story creates its own PO. ``full`` adds every scenario PO."""
     procurement = "priya.procurement@abc-construction.example"
     pm = "morgan.pm@abc-construction.example"
     controller = "frank.finance@abc-construction.example"
@@ -139,7 +141,21 @@ def seed_purchasing(db: Session, abc: Organization) -> int:
 
         return run
 
-    # Demo story (CLAUDE.md §12.1): 100 beams ordered, 40 + 35 received, 25 outstanding.
+    def concrete() -> None:
+        make(
+            "seed:demo-po-concrete",
+            "WMC-2026",
+            "V-METRO",
+            [_line(db, abc, "CON-4000", "03-300", "60", "165.00")],
+            [pm, controller],
+            deliveries(pm, "60"),
+        )
+
+    if not full:
+        concrete()
+        return created
+
+    # Live-demo starting point: 100 beams ordered, 40 + 35 received, 25 outstanding.
     make(
         "seed:demo-po-steel-beams",
         "DOB-2026",
@@ -148,14 +164,7 @@ def seed_purchasing(db: Session, abc: Organization) -> int:
         [pm, controller],
         deliveries(site, "40", "35"),
     )
-    make(
-        "seed:demo-po-concrete",
-        "WMC-2026",
-        "V-METRO",
-        [_line(db, abc, "CON-4000", "03-300", "60", "165.00")],
-        [pm, controller],
-        deliveries(pm, "60"),
-    )
+    concrete()
     make(
         "seed:demo-po-lumber",
         "RRD-2026",

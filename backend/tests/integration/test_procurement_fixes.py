@@ -1,4 +1,4 @@
-"""Regression tests for the procurement QA findings (docs/qa/QA_PROCUREMENT.md),
+"""Regression tests for the procurement QA findings (the QA_PROCUREMENT QA review),
 SEC-05, SEC-06 and APR-06."""
 
 from __future__ import annotations

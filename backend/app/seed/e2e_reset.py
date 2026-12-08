@@ -52,7 +52,7 @@ def main() -> int:
 
     engine = create_engine(URL)
     with Session(engine) as db:
-        report = seed(db, os.environ.get("SEED_DEMO_PASSWORD", DEFAULT_DEMO_PASSWORD))
+        report = seed(db, os.environ.get("SEED_DEMO_PASSWORD", DEFAULT_DEMO_PASSWORD), full=True)
         db.commit()
     engine.dispose()
     print(f"E2E database '{name}' recreated: {report.created} demo records seeded.")

@@ -167,7 +167,7 @@ CASES: dict[tuple[str, str], dict[str, Any] | None] = {
     },
     ("POST", "/requisitions/{req_id}/select-quotation"): {"quotation_id": "{quotation_id}"},
     ("POST", "/requisitions/{req_id}/convert"): {"version": 1},
-    # AI assistance (AI_OPPORTUNITIES_PLAN.md): record access is checked before the switch.
+    # AI assistance: record access is checked before the switch.
     ("POST", "/ai/invoices/{invoice_id}/line-suggestions"): None,
     ("POST", "/ai/invoices/{invoice_id}/candidates"): None,
     ("POST", "/ai/quotations/{quotation_id}/line-suggestions"): None,

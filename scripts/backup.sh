@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Back up the local development database (PostgreSQL custom format) and the local
 # document store. Production must use the managed database's encrypted, scheduled
-# backups and object-storage versioning instead (docs/SECURITY_AND_PRIVACY.md).
+# backups and object-storage versioning instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

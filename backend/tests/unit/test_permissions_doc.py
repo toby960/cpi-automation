@@ -1,16 +1,6 @@
-from pathlib import Path
+"""Invariants of the role -> permission matrix (separation of duties, CLAUDE.md §5.7)."""
 
 from app.core.permissions import ROLE_PERMISSIONS, Permission, Role
-from app.core.permissions_doc import render
-
-DOC = Path(__file__).resolve().parents[3] / "docs" / "PERMISSIONS.md"
-
-
-def test_permission_doc_matches_code() -> None:
-    assert DOC.read_text() == render(), (
-        "docs/PERMISSIONS.md is stale; regenerate it with "
-        "`python -m app.core.permissions_doc > ../docs/PERMISSIONS.md`"
-    )
 
 
 def test_matrix_invariants() -> None:

@@ -2,7 +2,7 @@
 import { expect, test, type Page } from '@playwright/test'
 
 // Structural accessibility checks on every main page (CLAUDE.md §8.6). This is not a full
-// WCAG audit (no colour-contrast engine without adding a dependency); see docs/TEST_PLAN.md.
+// WCAG audit (no colour-contrast engine without adding a dependency).
 const PASSWORD = process.env.SEED_DEMO_PASSWORD ?? 'demo-password-2026'
 const PAGES = [
   '/', '/projects', '/requisitions', '/requisitions/new', '/purchase-orders', '/purchase-orders/new',

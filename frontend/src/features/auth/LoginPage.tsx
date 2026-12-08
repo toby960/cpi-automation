@@ -15,7 +15,10 @@ const loginSchema = z.object({
 
 type FieldErrors = Partial<Record<'email' | 'password', string>>
 
-/** Fictional seeded users (backend/app/seed/demo.py). Shown in development builds only. */
+/** Fictional seeded users (backend/app/seed/demo.py). Shown in development builds, and in a
+ * hosted-demo build (VITE_SHOW_DEMO_ACCOUNTS=true). Never in a customer deployment. */
+const SHOW_DEMO_ACCOUNTS = import.meta.env.DEV || import.meta.env.VITE_SHOW_DEMO_ACCOUNTS === 'true'
+
 const DEMO_ACCOUNTS: { name: string; role: string; email: string }[] = [
   { name: 'Olivia Owner', role: 'Owner', email: 'olivia.owner@abc-construction.example' },
   { name: 'Frank Finance', role: 'Finance controller', email: 'frank.finance@abc-construction.example' },
@@ -109,7 +112,7 @@ export function LoginPage() {
         </form>
       </div>
 
-      {import.meta.env.DEV && (
+      {SHOW_DEMO_ACCOUNTS && (
         <section aria-labelledby="demo-accounts-heading" className="mt-6">
           <div className="flex items-center gap-3">
             <span className="h-px flex-1 bg-slate-200" aria-hidden="true" />
@@ -118,7 +121,7 @@ export function LoginPage() {
             </h2>
             <span className="h-px flex-1 bg-slate-200" aria-hidden="true" />
           </div>
-          <p className="mt-2 text-center text-xs text-slate-500">Development build only. Picks the user; you still type the password.</p>
+          <p className="mt-2 text-center text-xs text-slate-500">Fictional demo users. Picks the user; you still type the password.</p>
           <ul className="mt-3 flex flex-wrap justify-center gap-2">
             {DEMO_ACCOUNTS.map((a) => (
               <li key={a.email}>
